@@ -225,6 +225,14 @@ export function Conversation() {
 
   const pickColor = (hex: string) => enqueue(`Mi color principal es ${hex.toUpperCase()}.`)
 
+  // Archiva la representación activa (no borra nada) y recarga: la próxima
+  // hidratación ya no la encuentra y arranca una nueva desde cero — mismo
+  // camino que "sin ninguna representación todavía".
+  const handleReset = useCallback(() => {
+    if (!window.confirm('¿Reiniciar y empezar una representación nueva? Se perderá el progreso de esta.')) return
+    void fetch('/api/representation/reset', { method: 'POST' }).finally(() => window.location.reload())
+  }, [])
+
   const lastCard = thread.length > 0 ? thread[thread.length - 1].card : null
   const understanding = state?.understanding ?? 0
   const goal = state?.goal ?? 80
@@ -251,7 +259,7 @@ export function Conversation() {
 
   return (
     <div className="min-h-screen bg-surface-000 text-ink">
-      <Header company={state?.profile.company ?? null} user={state?.profile.user ?? null} />
+      <Header company={state?.profile.company ?? null} user={state?.profile.user ?? null} onReset={handleReset} />
 
       <div className="mx-auto flex max-w-page gap-8 px-12 pb-16 pt-8 zz-compact:px-4">
         <aside className="sticky top-24 hidden h-fit w-rail shrink-0 space-y-6 md:block zz-panel:hidden">

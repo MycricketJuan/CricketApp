@@ -322,6 +322,14 @@ export async function setPending(
   await db.from('representations').update({ pending }).eq('id', representationId)
 }
 
+/** Marca una representación como `done` para que deje de ser "la activa"
+ * (findRepresentation la excluye) sin borrar su hilo/conocimiento — usado por
+ * el botón de reinicio de pruebas: la próxima carga crea una nueva. */
+export async function archiveRepresentation(representationId: string): Promise<void> {
+  const db = getRepAdmin()
+  await db.from('representations').update({ status: 'done' }).eq('id', representationId)
+}
+
 /** Recalcula el entendimiento desde las filas de conocimiento y lo cachea. */
 export async function recomputeUnderstanding(representationId: string): Promise<number> {
   const knowledge = await loadKnowledge(representationId)
