@@ -5,8 +5,8 @@ import { resolveTenantContext } from '@/lib/representation/tenant'
 export const dynamic = 'force-dynamic'
 
 // POST /api/representation/reset
-// Archiva (status: 'done') la representación activa del tenant+usuario, si
-// hay una — no borra nada. La siguiente carga de /crear ya no la encuentra y
+// Archiva (status: 'archived') la representación activa del tenant+usuario,
+// si hay una — no borra nada. La siguiente carga de /crear ya no la encuentra y
 // arranca una representación nueva desde cero (mismo camino que "sin ninguna
 // representación todavía"). Idempotente: sin ninguna activa, no hace nada.
 export async function POST(req: NextRequest) {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { getItemMeta, getModuleOfSubmodule, getSubmodule, MODULES } from '@/lib/representation/catalog'
 import type { Coverage, RepCard, RepProfile, RepresentationState } from '@/lib/representation/types'
+import { MenusCard, ReviewCard } from './cards'
 import { Header } from './header'
 import { GhostButton, Orb, QuestionCard, UnderstandingMeter, type OrbState } from './ui'
 
@@ -36,10 +37,16 @@ const prefersReducedMotion = () =>
 // en la burbuja del usuario se muestra solo un resumen corto, nunca el texto
 // crudo extraído del sitio/documento.
 const SOURCE_PREFIX = /^\[Fuente añadida — ([^\]]+)\]/
+// Igual que SOURCE_PREFIX: el mensaje sintético que dispara "Confirmar todo"
+// en la tarjeta de revisión no se muestra literal en la burbuja del usuario.
+const REVIEW_CONFIRM_PREFIX = /^\[Revisión confirmada — (\d+) ítem\(s\) validados\]/
 
 function toDisplayContent(content: string): string {
-  const match = content.match(SOURCE_PREFIX)
-  return match ? `📎 Compartí ${match[1]}.` : content
+  const source = content.match(SOURCE_PREFIX)
+  if (source) return `📎 Compartí ${source[1]}.`
+  const review = content.match(REVIEW_CONFIRM_PREFIX)
+  if (review) return '✅ Confirmé toda la revisión.'
+  return content
 }
 
 /**
@@ -55,6 +62,10 @@ export function Conversation() {
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState('')
   const [sourceUrl, setSourceUrl] = useState('')
+  // Acciones mecánicas de las tarjetas de revisión/menús (confirmar o editar
+  // un ítem, togglear un menú): no pasan por el turno de Claude ni por la
+  // cola de la conversación, así que tienen su propio flag de "ocupado".
+  const [cardBusy, setCardBusy] = useState(false)
 
   const queueRef = useRef<string[]>([])
   const processingRef = useRef(false)
@@ -149,6 +160,87 @@ export function Conversation() {
       void submitSource(form, `documento: ${file.name}`)
     },
     [submitSource],
+  )
+
+  // Confirmar o editar un ítem individual de la tarjeta de revisión: mutan el
+  // conocimiento directo en la base sin pasar por Claude, así que solo
+  // refrescan `state` — la tarjeta sigue montada y se achica sola a medida
+  // que los ítems dejan de ser `inferred`.
+  const handleConfirmItem = useCallback(async (itemId: string) => {
+    setCardBusy(true)
+    try {
+      const res = await fetch('/api/representation/knowledge/confirm', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ itemIds: [itemId] }),
+      })
+      if (res.ok) {
+        const data = (await res.json()) as { state: RepresentationState }
+        setState(data.state)
+      }
+    } finally {
+      setCardBusy(false)
+    }
+  }, [])
+
+  const handleUpdateItem = useCallback(async (itemId: string, value: string) => {
+    setCardBusy(true)
+    try {
+      const res = await fetch('/api/representation/knowledge/update', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ itemId, value }),
+      })
+      if (res.ok) {
+        const data = (await res.json()) as { state: RepresentationState }
+        setState(data.state)
+      }
+    } finally {
+      setCardBusy(false)
+    }
+  }, [])
+
+  // "Confirmar todo" sí es un turno (ZEREZ sigue con los menús después), así
+  // que usa el mismo busy/orb/cola que el resto de la conversación.
+  const handleConfirmAllReview = useCallback(async () => {
+    if (processingRef.current) return
+    processingRef.current = true
+    setBusy(true)
+    setOrb('thinking')
+    setThread((t) => [...t, { role: 'user', content: '✅ Confirmé toda la revisión.' }])
+    try {
+      const res = await fetch('/api/representation/review/confirm-all', { method: 'POST' })
+      if (!res.ok) {
+        setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema confirmando la revisión. ¿Lo intentamos de nuevo?' }])
+        return
+      }
+      applyTurnResult(await res.json())
+    } finally {
+      processingRef.current = false
+      setBusy(false)
+      setOrb('idle')
+    }
+  }, [applyTurnResult])
+
+  const handleConfirmMenus = useCallback(
+    async (edits: { menu_key: string; enabled: boolean; title: string; description?: string }[]) => {
+      setCardBusy(true)
+      try {
+        const res = await fetch('/api/representation/menus/confirm', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ menus: edits }),
+        })
+        if (!res.ok) {
+          setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema confirmando los menús. ¿Lo intentamos de nuevo?' }])
+          return
+        }
+        applyTurnResult(await res.json())
+      } finally {
+        setCardBusy(false)
+      }
+    },
+    [applyTurnResult],
   )
 
   const processQueue = useCallback(async () => {
@@ -331,6 +423,20 @@ export function Conversation() {
                 onPickFile={(file) => submitSourceFile(file)}
                 onSkip={() => enqueue('No tengo una URL o documentos para compartir, sigamos con las preguntas.')}
               />
+            )}
+
+            {!busy && lastCard?.type === 'review' && state && (
+              <ReviewCard
+                items={state.knowledge.filter((k) => k.status === 'inferred')}
+                busy={cardBusy}
+                onConfirmItem={handleConfirmItem}
+                onUpdateItem={handleUpdateItem}
+                onConfirmAll={handleConfirmAllReview}
+              />
+            )}
+
+            {!busy && lastCard?.type === 'menus' && state && (
+              <MenusCard menus={state.menus} busy={cardBusy} onConfirm={handleConfirmMenus} />
             )}
 
             <div ref={bottomRef} />

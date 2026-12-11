@@ -41,7 +41,7 @@ export async function runTurn(args: {
     loadThread(representationId),
   ])
   const { submoduleCoverage } = computeFromKnowledge(knowledge)
-  const context = buildContext(profile.profile, knowledge, submoduleCoverage, profile.pending)
+  const context = buildContext(profile.profile, knowledge, submoduleCoverage, profile.pending, profile.status)
 
   const messages: Anthropic.MessageParam[] = thread
     .filter((m) => m.role !== 'system')

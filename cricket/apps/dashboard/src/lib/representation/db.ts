@@ -15,6 +15,7 @@ import type {
   RepMessage,
   RepProfile,
   RepresentationState,
+  RepStatus,
 } from './types'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -47,7 +48,7 @@ function toKnowledgeItem(r: KnowledgeRow): KnowledgeItem {
   }
 }
 
-/** Devuelve el id de la representación activa (no `done`) del tenant+usuario, o null. */
+/** Devuelve el id de la representación activa (no `archived`) del tenant+usuario, o null. */
 export async function findRepresentation(
   tenantId: string,
   createdBy: string | null,
@@ -57,7 +58,7 @@ export async function findRepresentation(
     .from('representations')
     .select('id')
     .eq('tenant_id', tenantId)
-    .neq('status', 'done')
+    .neq('status', 'archived')
     .order('created_at', { ascending: false })
     .limit(1)
   if (createdBy) query = query.eq('created_by', createdBy)
@@ -65,7 +66,7 @@ export async function findRepresentation(
   return data && data.length > 0 ? (data[0].id as string) : null
 }
 
-/** Devuelve la representación activa (no `done`) del tenant+usuario, o crea una nueva ya sembrada. */
+/** Devuelve la representación activa (no `archived`) del tenant+usuario, o crea una nueva ya sembrada. */
 export async function getOrCreateRepresentation(
   tenantId: string,
   createdBy: string | null,
@@ -119,7 +120,7 @@ export async function loadKnowledge(representationId: string): Promise<Knowledge
 
 export async function loadProfile(representationId: string): Promise<{
   profile: RepProfile
-  status: string
+  status: RepStatus
   pending: RepresentationState['pending']
   cost: RepresentationState['cost']
 }> {
@@ -132,7 +133,7 @@ export async function loadProfile(representationId: string): Promise<{
 
   return {
     profile: (data?.profile ?? {}) as RepProfile,
-    status: (data?.status ?? 'draft') as string,
+    status: (data?.status ?? 'draft') as RepStatus,
     pending: (data?.pending ?? {}) as RepresentationState['pending'],
     cost: {
       total_input_tokens: Number(data?.total_input_tokens ?? 0),
@@ -322,12 +323,12 @@ export async function setPending(
   await db.from('representations').update({ pending }).eq('id', representationId)
 }
 
-/** Marca una representación como `done` para que deje de ser "la activa"
+/** Marca una representación como `archived` para que deje de ser "la activa"
  * (findRepresentation la excluye) sin borrar su hilo/conocimiento — usado por
  * el botón de reinicio de pruebas: la próxima carga crea una nueva. */
 export async function archiveRepresentation(representationId: string): Promise<void> {
   const db = getRepAdmin()
-  await db.from('representations').update({ status: 'done' }).eq('id', representationId)
+  await db.from('representations').update({ status: 'archived' }).eq('id', representationId)
 }
 
 /** Recalcula el entendimiento desde las filas de conocimiento y lo cachea. */
@@ -337,6 +338,110 @@ export async function recomputeUnderstanding(representationId: string): Promise<
   const db = getRepAdmin()
   await db.from('representations').update({ understanding }).eq('id', representationId)
   return understanding
+}
+
+/** Avanza el status automáticamente en dos puntos — determinístico, no
+ * depende de que el modelo lo note ni de que cuente ítems él mismo:
+ * - `draft` -> `ready_review` en cuanto el entendimiento alcanza la meta.
+ * - `ready_review` -> `menus` si ya no queda ningún ítem `inferred` (cubre
+ *   tanto "Confirmar todo" de la tarjeta como confirmar uno por uno hablando
+ *   con ZEREZ, que también puede dejar la revisión completa sin pasar por
+ *   el botón). */
+export async function maybeAdvanceStatus(representationId: string): Promise<void> {
+  const db = getRepAdmin()
+  const { data } = await db
+    .from('representations')
+    .select('status, understanding')
+    .eq('id', representationId)
+    .single()
+  if (!data) return
+
+  if (data.status === 'draft' && Number(data.understanding) >= GOAL) {
+    await db.from('representations').update({ status: 'ready_review' }).eq('id', representationId)
+    return
+  }
+
+  if (data.status === 'ready_review') {
+    const { count } = await db
+      .from('representation_knowledge')
+      .select('id', { count: 'exact', head: true })
+      .eq('representation_id', representationId)
+      .eq('status', 'inferred')
+    if ((count ?? 0) === 0) {
+      await db.from('representations').update({ status: 'menus' }).eq('id', representationId)
+    }
+  }
+}
+
+/** Pasa `ready_review` -> `menus` tras confirmar la revisión en bloque. */
+export async function advanceToMenus(representationId: string): Promise<void> {
+  const db = getRepAdmin()
+  await db.from('representations').update({ status: 'menus' }).eq('id', representationId)
+}
+
+export interface MenuProposal {
+  menu_key: string
+  title: string
+  description?: string
+  icon?: string
+  intent?: string
+  rationale?: string
+}
+
+/** Propone (upsert) los menús iniciales de la representación. Si ZEREZ vuelve
+ * a proponer un menú que el usuario ya habilitó/deshabilitó, preserva ese
+ * `enabled` en vez de pisarlo con el valor por defecto. */
+export async function upsertMenus(
+  representationId: string,
+  tenantId: string,
+  menus: MenuProposal[],
+): Promise<void> {
+  const db = getRepAdmin()
+  const { data: existing } = await db
+    .from('representation_menus')
+    .select('menu_key, enabled')
+    .eq('representation_id', representationId)
+  const enabledByKey = new Map<string, boolean>(
+    ((existing ?? []) as { menu_key: string; enabled: boolean }[]).map((m) => [m.menu_key, m.enabled]),
+  )
+  const rows = menus.map((m, i) => ({
+    representation_id: representationId,
+    tenant_id: tenantId,
+    menu_key: m.menu_key,
+    title: m.title,
+    description: m.description ?? null,
+    icon: m.icon ?? null,
+    intent: m.intent ?? null,
+    rationale: m.rationale ?? null,
+    position: i,
+    enabled: enabledByKey.get(m.menu_key) ?? true,
+  }))
+  await db.from('representation_menus').upsert(rows, { onConflict: 'representation_id,menu_key' })
+  await logEvent(representationId, tenantId, 'menus_proposed', { keys: rows.map((r) => r.menu_key) }, 'zerez_proposal')
+}
+
+/** Persiste los ajustes finales del usuario sobre los menús propuestos
+ * (habilitar/deshabilitar, editar título/descripción) y cierra el ciclo de
+ * Crea. Son a lo sumo 3–6 filas (no 123 como el conocimiento): un update por
+ * fila es simple y suficiente, sin necesitar el batching de upsertKnowledge. */
+export async function finalizeMenus(
+  representationId: string,
+  tenantId: string,
+  edits: { menu_key: string; enabled: boolean; title?: string; description?: string }[],
+): Promise<void> {
+  const db = getRepAdmin()
+  for (const edit of edits) {
+    const patch: Record<string, unknown> = { enabled: edit.enabled }
+    if (edit.title !== undefined) patch.title = edit.title
+    if (edit.description !== undefined) patch.description = edit.description
+    await db
+      .from('representation_menus')
+      .update(patch)
+      .eq('representation_id', representationId)
+      .eq('menu_key', edit.menu_key)
+  }
+  await db.from('representations').update({ status: 'done' }).eq('id', representationId)
+  await logEvent(representationId, tenantId, 'menus_confirmed', { count: edits.length })
 }
 
 export async function appendMessage(

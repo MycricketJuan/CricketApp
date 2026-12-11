@@ -4,7 +4,7 @@
 // estado nuevo. La usan tanto /api/representation/turn como
 // /api/representation/source — ambas terminan en exactamente esto.
 
-import { addTurnCost, appendMessage, loadRepresentationState, recomputeUnderstanding } from './db'
+import { addTurnCost, appendMessage, loadRepresentationState, maybeAdvanceStatus, recomputeUnderstanding } from './db'
 import { runTurn } from './engine'
 import { stripMarkdown } from './format'
 import type { RepCard, RepresentationState } from './types'
@@ -41,6 +41,7 @@ export async function runAndRespond(
   await addTurnCost(representationId, result.usage.inputTokens, result.usage.outputTokens, result.usage.costUsd)
 
   await recomputeUnderstanding(representationId)
+  await maybeAdvanceStatus(representationId)
   const state = await loadRepresentationState(representationId)
 
   return {

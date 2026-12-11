@@ -10,6 +10,8 @@ import {
   confirmKnowledge,
   setPending,
   upsertKnowledge,
+  upsertMenus,
+  type MenuProposal,
   type UpsertItem,
 } from './db'
 import type { ItemStatus, RepCard, RepCardType } from './types'
@@ -94,6 +96,32 @@ export const TOOLS: Anthropic.Tool[] = [
         type: { type: 'string', enum: ['color', 'logo', 'sources', 'review', 'menus'] },
       },
       required: ['type'],
+    },
+  },
+  {
+    name: 'propose_menus',
+    description: 'Propone los menús/ofertas principales del negocio (3 a 6): las intenciones de más alto nivel por las que un cliente final preguntaría. Llama a show_card con type "menus" justo después para que el usuario las confirme.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        menus: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 8,
+          items: {
+            type: 'object',
+            properties: {
+              menu_key: { type: 'string', description: 'Clave corta y estable, p.ej. "precios" o "soporte".' },
+              title: { type: 'string' },
+              description: { type: 'string' },
+              intent: { type: 'string', description: 'Qué pregunta o necesidad del cliente cubre.' },
+              rationale: { type: 'string', description: 'Por qué lo propones, en una frase.' },
+            },
+            required: ['menu_key', 'title'],
+          },
+        },
+      },
+      required: ['menus'],
     },
   },
 ]
@@ -196,6 +224,26 @@ export async function executeTool(
       }
       effects.card = { type }
       return 'ok: tarjeta mostrada (atajo opcional)'
+    }
+
+    case 'propose_menus': {
+      const rawMenus = Array.isArray(input.menus) ? (input.menus as Record<string, unknown>[]) : []
+      const valid: MenuProposal[] = []
+      for (const m of rawMenus) {
+        const menu_key = String(m.menu_key ?? '').trim()
+        const title = String(m.title ?? '').trim()
+        if (!menu_key || !title) return 'error: cada menú necesita menu_key y title'
+        valid.push({
+          menu_key,
+          title,
+          description: m.description != null ? String(m.description) : undefined,
+          intent: m.intent != null ? String(m.intent) : undefined,
+          rationale: m.rationale != null ? String(m.rationale) : undefined,
+        })
+      }
+      if (valid.length === 0) return 'error: menus vacío'
+      await upsertMenus(representationId, tenantId, valid)
+      return `ok: ${valid.length} menú(s) propuestos`
     }
 
     default:

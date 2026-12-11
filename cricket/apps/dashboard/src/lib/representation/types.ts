@@ -23,6 +23,11 @@ export interface KnowledgeItem {
   evidence: Evidence[]
 }
 
+/** Ciclo de vida de una representación. `archived` es el único valor que
+ * `findRepresentation` excluye de "la activa" (lo usa el botón de reinicio);
+ * `done` significa "ciclo de Crea completo", no archivado. */
+export type RepStatus = 'draft' | 'ready_review' | 'menus' | 'done' | 'archived'
+
 export type Tone = 'tu' | 'usted'
 
 export interface RepProfile {
@@ -68,7 +73,7 @@ export interface Coverage {
 /** Estado completo que el cliente recibe para pintar (nunca calcula números). */
 export interface RepresentationState {
   id: string
-  status: string
+  status: RepStatus
   profile: RepProfile
   understanding: number // 0–100
   goal: number

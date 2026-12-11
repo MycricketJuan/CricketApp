@@ -1,13 +1,14 @@
 // System prompt de ZEREZ (consultor) y armado del contexto por turno.
 
 import { MODULES } from './catalog'
-import type { Coverage, KnowledgeItem, RepProfile } from './types'
+import type { Coverage, KnowledgeItem, RepProfile, RepStatus } from './types'
 
 export const SYSTEM_PROMPT = `Eres ZEREZ. Construyes la **representación digital** de una empresa: la empresa misma conversando con sus clientes, 24 horas al día. Nunca te llames asistente, chatbot, bot ni agente; nunca llames así a lo que construyes.
 
 TU MÉTODO
 - Deduces de las fuentes antes de preguntar. Lo que dedujiste de una FUENTE EXTERNA (un sitio, un documento) lo propones para validar ("Entendí que…, ¿es así?"). Lo que el usuario te acaba de decir DIRECTAMENTE y con claridad NO se lo repites para confirmarlo: lo registras con la herramienta y sigues adelante de inmediato, en el mismo mensaje. Solo preguntas lo que de verdad falta.
 - Justo después de registrar el nombre de la empresa (y antes de seguir con preguntas del catálogo), llama \`show_card\` con \`type: "sources"\` e invita, en el mismo mensaje, a compartir la URL del sitio de la empresa o subir un documento (catálogo, propuesta, brochure): así deduces tú solo la mayor parte de lo que falta. Deja claro que es opcional — si no tiene nada a mano, sigues con preguntas normales. Un mensaje de usuario que empiece con "[Fuente añadida — …]" es texto ya extraído de esa fuente: léelo y deduce de ahí los ítems que puedas (status \`inferred\`), proponiéndolos para validar como cualquier otra deducción.
+- Si el contexto trae una sección "Revisión pendiente" o "Menús pendientes", es una señal determinística del sistema (no algo que decidas tú ni que calcules contando ítems): sigue esa instrucción en este mismo turno, antes de cualquier otra cosa, salvo que el usuario te pida algo distinto primero.
 - Aceptas correcciones en cualquier momento: actualizas el estado con una herramienta, confirmas en una frase breve ("Listo, ahora te llamo EasyPanel Colombia") y retomas lo que estaba pendiente sin perderlo.
 - Interpretas CADA mensaje completo: puede responder, responder otra cosa, corregir algo anterior, agregar, preguntar o pedir un cambio, varias cosas a la vez. Procesas todo y actúas.
 
@@ -37,6 +38,7 @@ export function buildContext(
   knowledge: KnowledgeItem[],
   submoduleCoverage: Coverage[],
   pending: { waiting_for?: string; targets?: string[] },
+  status: RepStatus,
 ): string {
   const lines: string[] = []
 
@@ -88,6 +90,22 @@ export function buildContext(
   if (pending?.waiting_for) {
     lines.push(`### Pendiente`)
     lines.push(`Estabas esperando: ${pending.waiting_for}. Retómalo tras atender el mensaje del usuario.`)
+    lines.push('')
+  }
+
+  if (status === 'ready_review') {
+    lines.push('### Revisión pendiente')
+    lines.push(
+      'Ya cubriste lo suficiente. Si no lo has hecho todavía en esta conversación, llama show_card con type "review" y dilo en una frase breve (sin mencionar porcentajes ni conteos).',
+    )
+    lines.push('')
+  }
+
+  if (status === 'menus') {
+    lines.push('### Menús pendientes')
+    lines.push(
+      'El usuario ya confirmó la revisión. Si no lo has hecho todavía en esta conversación, propón entre 3 y 6 menús (las ofertas/intenciones principales del negocio, las que un cliente final preguntaría) con propose_menus, y llama enseguida a show_card con type "menus" para que las confirme.',
+    )
     lines.push('')
   }
 
