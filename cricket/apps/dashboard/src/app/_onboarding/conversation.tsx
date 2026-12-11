@@ -91,8 +91,6 @@ export function Conversation() {
     }
   }, [thread, state])
 
-  // Aplica al estado local el resultado de un turno, venga de /turn (texto)
-  // o de /source (una fuente ya extraída) — ambas rutas devuelven la misma forma.
   const applyTurnResult = useCallback(
     (data: { state: RepresentationState; message: { role: 'zerez'; content: string; card: RepCard | null } }) => {
       if (data.state) setState(data.state)
@@ -102,6 +100,28 @@ export function Conversation() {
     },
     [],
   )
+
+  const pollForResponse = useCallback(async (): Promise<boolean> => {
+    const maxAttempts = 36
+    for (let i = 0; i < maxAttempts; i++) {
+      await new Promise((r) => setTimeout(r, 2500))
+      try {
+        const res = await fetch('/api/representation')
+        if (!res.ok) continue
+        const data = (await res.json()) as { state: RepresentationState | null; thread: ChatMessage[] }
+        if (!data.state || !data.thread?.length) continue
+        const last = data.thread[data.thread.length - 1]
+        if (last.role === 'zerez') {
+          setState(data.state)
+          setThread(data.thread.map((m) => ({ role: m.role, content: toDisplayContent(m.content), card: m.card })))
+          return true
+        }
+      } catch {
+        // network error on poll — keep trying
+      }
+    }
+    return false
+  }, [])
 
   const fireTurn = useCallback(
     async (inputs: string[]) => {
@@ -115,12 +135,20 @@ export function Conversation() {
           setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema procesando eso. ¿Lo intentamos de nuevo?' }])
           return
         }
-        applyTurnResult(await res.json())
+        const json = await res.json()
+        if (json.processing) {
+          const ok = await pollForResponse()
+          if (!ok) {
+            setThread((t) => [...t, { role: 'zerez', content: 'La respuesta está tardando demasiado. Recarga la página e inténtalo de nuevo.' }])
+          }
+        } else {
+          applyTurnResult(json)
+        }
       } catch {
         setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema procesando eso. ¿Lo intentamos de nuevo?' }])
       }
     },
-    [applyTurnResult],
+    [applyTurnResult, pollForResponse],
   )
 
   const submitSource = useCallback(
@@ -224,7 +252,15 @@ export function Conversation() {
         setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema confirmando la revisión. ¿Lo intentamos de nuevo?' }])
         return
       }
-      applyTurnResult(await res.json())
+      const json = await res.json()
+      if (json.processing) {
+        const ok = await pollForResponse()
+        if (!ok) {
+          setThread((t) => [...t, { role: 'zerez', content: 'La respuesta está tardando demasiado. Recarga la página e inténtalo de nuevo.' }])
+        }
+      } else {
+        applyTurnResult(json)
+      }
     } catch {
       setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema confirmando la revisión. ¿Lo intentamos de nuevo?' }])
     } finally {
@@ -232,7 +268,7 @@ export function Conversation() {
       setBusy(false)
       setOrb('idle')
     }
-  }, [applyTurnResult])
+  }, [applyTurnResult, pollForResponse])
 
   const handleConfirmMenus = useCallback(
     async (edits: { menu_key: string; enabled: boolean; title: string; description?: string }[]) => {
@@ -290,13 +326,14 @@ export function Conversation() {
           setThread(rawThread.map((m) => ({ role: m.role, content: toDisplayContent(m.content), card: m.card })))
 
           const lastRaw = rawThread.length > 0 ? rawThread[rawThread.length - 1] : null
-          if (lastRaw && lastRaw.role === 'user' && SOURCE_PREFIX.test(lastRaw.content) && !processingRef.current) {
+          if (lastRaw && lastRaw.role === 'user' && !processingRef.current) {
             processingRef.current = true
             setBusy(true)
             setOrb('thinking')
-            setSourcePhase('analyzing')
+            if (SOURCE_PREFIX.test(lastRaw.content)) setSourcePhase('analyzing')
             try {
-              await fireTurn([])
+              const ok = await pollForResponse()
+              if (!ok && alive) await fireTurn([])
             } finally {
               if (alive) {
                 processingRef.current = false
@@ -328,7 +365,7 @@ export function Conversation() {
     return () => {
       alive = false
     }
-  }, [fireTurn])
+  }, [fireTurn, pollForResponse])
 
   // La barra NUNCA se bloquea: los mensajes se encolan y se procesan en orden.
   const enqueue = useCallback(

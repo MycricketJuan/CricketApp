@@ -1,15 +1,15 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
 import { advanceToMenus, appendMessage, confirmKnowledge, findRepresentation, loadKnowledge } from '@/lib/representation/db'
 import { resolveTenantContext } from '@/lib/representation/tenant'
 import { runAndRespond } from '@/lib/representation/turn-runner'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 // POST /api/representation/review/confirm-all
 // Botón "Confirmar todo" de la tarjeta de revisión: confirma de un golpe
 // todos los ítems que quedaban `inferred`, pasa status a 'menus' y deja que
-// ZEREZ continúe el turno de forma natural (mismo patrón que /source) para
-// que proponga los menús a continuación.
+// ZEREZ continúe el turno en background (after) para proponer los menús.
 export async function POST(req: NextRequest) {
   try {
     const ctx = await resolveTenantContext(req)
@@ -28,8 +28,20 @@ export async function POST(req: NextRequest) {
       content: `[Revisión confirmada — ${inferredIds.length} ítem(s) validados]`,
     })
 
-    const response = await runAndRespond(repId, ctx.tenantId, ctx.claudeModel ?? 'claude-sonnet-5-5')
-    return NextResponse.json(response)
+    const model = ctx.claudeModel ?? 'claude-sonnet-5-5'
+    after(async () => {
+      try {
+        await runAndRespond(repId, ctx.tenantId, model)
+      } catch (err) {
+        console.error('[representation/review/confirm-all] after()', err)
+        await appendMessage(repId, ctx.tenantId, {
+          role: 'zerez',
+          content: 'Tuve un problema proponiendo los menús. ¿Lo intentamos de nuevo?',
+        })
+      }
+    })
+
+    return NextResponse.json({ processing: true })
   } catch (err) {
     console.error('[representation/review/confirm-all] POST', err)
     return NextResponse.json({ error: 'Error interno' }, { status: 500 })

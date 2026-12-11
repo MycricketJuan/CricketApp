@@ -27,7 +27,7 @@ function truncate(text: string): string {
 async function extractFromUrl(url: string): Promise<string> {
   const response = await fetch(url, {
     headers: { 'User-Agent': 'Cricket-Bot/1.0' },
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(8_000),
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
 

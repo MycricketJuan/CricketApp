@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
 import { appendMessage, getOrCreateRepresentation } from '@/lib/representation/db'
 import { resolveTenantContext } from '@/lib/representation/tenant'
 import { runAndRespond } from '@/lib/representation/turn-runner'
@@ -8,8 +8,9 @@ export const maxDuration = 60
 
 // POST /api/representation/turn
 // body: { inputs?: string[] }  — mensajes encolados del usuario (vacío = arranque)
-// Persiste los mensajes del usuario, corre el bucle con tool use, persiste la
-// respuesta de ZEREZ, recalcula el entendimiento y devuelve el estado nuevo.
+// Persiste los mensajes del usuario de forma síncrona y retorna inmediato.
+// Claude corre en background vía after() — el cliente poll GET /representation
+// hasta que la respuesta de ZEREZ aparece en el thread.
 export async function POST(req: NextRequest) {
   try {
     const ctx = await resolveTenantContext(req)
@@ -22,16 +23,24 @@ export async function POST(req: NextRequest) {
 
     const repId = await getOrCreateRepresentation(ctx.tenantId, ctx.createdBy)
 
-    // 1. Persistir los mensajes del usuario (si los hay) ANTES de llamar al modelo.
     for (const content of inputs) {
       await appendMessage(repId, ctx.tenantId, { role: 'user', content })
     }
 
-    // 2-4. Correr el turno (lee el hilo ya persistido), persistir la respuesta
-    // de ZEREZ con costo/tokens, recalcular entendimiento y devolver el estado.
-    const response = await runAndRespond(repId, ctx.tenantId, ctx.claudeModel ?? 'claude-sonnet-5-5')
+    const model = ctx.claudeModel ?? 'claude-sonnet-5-5'
+    after(async () => {
+      try {
+        await runAndRespond(repId, ctx.tenantId, model)
+      } catch (err) {
+        console.error('[representation/turn] after()', err)
+        await appendMessage(repId, ctx.tenantId, {
+          role: 'zerez',
+          content: 'Tuve un problema procesando eso. ¿Lo intentamos de nuevo?',
+        })
+      }
+    })
 
-    return NextResponse.json(response)
+    return NextResponse.json({ processing: true })
   } catch (err) {
     console.error('[representation/turn] POST', err)
     return NextResponse.json({ error: 'Error interno' }, { status: 500 })
