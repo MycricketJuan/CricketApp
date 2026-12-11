@@ -222,53 +222,73 @@ export async function upsertKnowledge(
   items: UpsertItem[],
 ): Promise<string[]> {
   const db = getRepAdmin()
+  const valid = items.filter((it) => getItemMeta(it.itemId))
+  if (valid.length === 0) return []
+
+  // Un solo select con el estado previo de TODOS los ítems (antes era 1 select
+  // + 1 update por ítem, serial — con varios ítems por turno eso sumaba
+  // segundos de latencia).
+  const itemIds = valid.map((it) => it.itemId)
+  const { data: prevRows } = await db
+    .from('representation_knowledge')
+    .select('item_id, value, status, confidence, quality, evidence')
+    .eq('representation_id', representationId)
+    .in('item_id', itemIds)
+
+  type PrevRow = {
+    item_id: string
+    value: string | null
+    status: ItemStatus
+    confidence: number
+    quality: number
+    evidence: Evidence[]
+  }
+  const prevByItem = new Map<string, PrevRow>(((prevRows ?? []) as PrevRow[]).map((r) => [r.item_id, r]))
+
   const changed: string[] = []
+  const rows: Record<string, unknown>[] = []
 
-  for (const it of items) {
-    const meta = getItemMeta(it.itemId)
-    if (!meta) continue
+  for (const it of valid) {
+    const meta = getItemMeta(it.itemId)!
+    const prev = prevByItem.get(it.itemId) ?? null
 
-    const { data: prevRows } = await db
-      .from('representation_knowledge')
-      .select('value, status, confidence, quality')
-      .eq('representation_id', representationId)
-      .eq('item_id', it.itemId)
-      .limit(1)
-    const prev = (prevRows?.[0] ?? null) as
-      | { value: string | null; status: ItemStatus; confidence: number; quality: number }
-      | null
-
-    const next = {
-      value: it.value ?? prev?.value ?? null,
-      status: it.status ?? prev?.status ?? 'inferred',
-      confidence: clamp01(it.confidence ?? prev?.confidence ?? 0),
-      quality: clamp01(it.quality ?? prev?.quality ?? 0),
-      evidence: it.evidence ?? undefined,
-    }
+    const value = it.value ?? prev?.value ?? null
+    const status = it.status ?? prev?.status ?? 'inferred'
+    const confidence = clamp01(it.confidence ?? prev?.confidence ?? 0)
+    const quality = clamp01(it.quality ?? prev?.quality ?? 0)
 
     const didChange =
       !prev ||
-      prev.value !== next.value ||
-      prev.status !== next.status ||
-      Number(prev.confidence) !== next.confidence ||
-      Number(prev.quality) !== next.quality
-
-    const update: Record<string, unknown> = {
-      value: next.value,
-      status: next.status,
-      confidence: next.confidence,
-      quality: next.quality,
-    }
-    if (next.evidence) update.evidence = next.evidence
-
-    await db
-      .from('representation_knowledge')
-      .update(update)
-      .eq('representation_id', representationId)
-      .eq('item_id', it.itemId)
+      prev.value !== value ||
+      prev.status !== status ||
+      Number(prev.confidence) !== confidence ||
+      Number(prev.quality) !== quality
 
     if (didChange) changed.push(it.itemId)
+
+    // Todas las filas del lote llevan las MISMAS columnas (incluida evidence,
+    // preservando la anterior si no llegó una nueva): un upsert por lote con
+    // formas heterogéneas por fila es ambiguo en PostgREST y podría pisar
+    // columnas no incluidas con su valor por defecto.
+    rows.push({
+      representation_id: representationId,
+      tenant_id: tenantId,
+      item_id: it.itemId,
+      submodule_id: meta.submodule_id,
+      module_id: meta.module_id,
+      value,
+      status,
+      confidence,
+      quality,
+      evidence: it.evidence ?? prev?.evidence ?? [],
+    })
   }
+
+  // Un solo upsert en lote (conflicto por representation_id+item_id, igual al
+  // UNIQUE de la tabla) en vez de N updates seriales.
+  await db
+    .from('representation_knowledge')
+    .upsert(rows, { onConflict: 'representation_id,item_id' })
 
   if (changed.length > 0) {
     await logEvent(representationId, tenantId, 'knowledge_upsert', { items: changed })

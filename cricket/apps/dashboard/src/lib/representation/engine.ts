@@ -11,7 +11,10 @@ import { computeFromKnowledge } from './understanding'
 import { emptyEffects, executeTool, TOOLS, type TurnEffects } from './tools'
 
 const MAX_TOKENS = 1500
-const MAX_ROUNDS = 6
+// El turno normal cabe en 1 ronda (texto + tool_use en el mismo mensaje, según
+// el prompt). MAX_ROUNDS es solo la red de seguridad para el caso raro en que
+// el modelo llama herramientas sin decir nada (ronda "silenciosa").
+const MAX_ROUNDS = 3
 const HISTORY_LIMIT = 24
 
 export interface TurnResult {
@@ -78,9 +81,10 @@ export async function runTurn(args: {
     // Un solo recorrido: acumula texto y ejecuta las herramientas (narrowing por .type).
     const results: { type: 'tool_result'; tool_use_id: string; content: string }[] = []
     let hasToolUse = false
+    let roundText = ''
     for (const block of response.content) {
       if (block.type === 'text') {
-        textParts.push(block.text)
+        roundText += block.text
       } else if (block.type === 'tool_use') {
         hasToolUse = true
         toolsUsed.push(block.name)
@@ -93,9 +97,19 @@ export async function runTurn(args: {
       }
     }
 
+    if (roundText.trim()) {
+      // Esta ronda ya trae la respuesta para el usuario (texto + tools en el
+      // mismo mensaje, como pide el prompt): las tools ya se ejecutaron arriba,
+      // no hace falta una ronda adicional solo para que el modelo "comente" el
+      // resultado — eso era lo que producía el doble mensaje y la demora.
+      textParts.push(roundText)
+      break
+    }
+
     if (response.stop_reason !== 'tool_use' || !hasToolUse) break
 
-    // Round-trip: el turno del asistente (con sus tool_use) + los tool_result.
+    // Red de seguridad: el modelo llamó herramientas sin decir nada todavía
+    // (ronda silenciosa). Le devolvemos los tool_result para que continúe.
     messages.push({ role: 'assistant', content: response.content })
     messages.push({ role: 'user', content: results })
   }

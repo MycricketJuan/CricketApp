@@ -7,6 +7,7 @@ import {
   recomputeUnderstanding,
 } from '@/lib/representation/db'
 import { runTurn } from '@/lib/representation/engine'
+import { stripMarkdown } from '@/lib/representation/format'
 import { resolveTenantContext } from '@/lib/representation/tenant'
 
 export const dynamic = 'force-dynamic'
@@ -40,7 +41,8 @@ export async function POST(req: NextRequest) {
     })
 
     // 3. Persistir el mensaje de ZEREZ con costo/tokens del turno.
-    const text = result.text || (result.effects.ask?.question ?? '')
+    // stripMarkdown es la red de seguridad: lo que se guarda y lo que se ve es lo mismo.
+    const text = stripMarkdown(result.text || (result.effects.ask?.question ?? ''))
     await appendMessage(repId, ctx.tenantId, {
       role: 'zerez',
       content: text,

@@ -3,17 +3,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { MODULES } from '@/lib/representation/catalog'
 import type { Coverage, RepCard, RepresentationState } from '@/lib/representation/types'
+import { Header } from './header'
 import { Orb, QuestionCard, UnderstandingMeter, type OrbState } from './ui'
 
 const COLOR_SWATCHES = ['#2563eb', '#10cba7', '#6f03fd', '#e11d48', '#f59e0b', '#0f1b4c'] as const
-
-// Pantalla de inicio — los cuatro caminos en INFINITIVO. Solo "Crear" está activo.
-const HOME_PATHS: { title: string; desc: string; active: boolean }[] = [
-  { title: 'Crear', desc: 'Crea la representación digital de tu empresa: su identidad, su conocimiento y sus objetivos.', active: true },
-  { title: 'Administrar', desc: 'Actualiza y evoluciona tu representación digital.', active: false },
-  { title: 'Analizar', desc: 'Conoce los resultados de tu representación: relaciones, ventas, PQRs y experiencia.', active: false },
-  { title: 'Conocer más', desc: 'Descubre qué es una representación digital y cómo transforma la relación con tus clientes.', active: false },
-]
 
 interface ChatMessage {
   role: 'zerez' | 'user'
@@ -24,8 +17,12 @@ interface ChatMessage {
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-export function OnboardingFlow() {
-  const [phase, setPhase] = useState<'welcome' | 'chat'>('welcome')
+/**
+ * Pantalla de la conversación "Crear", servida en /crear. Llegar a esta ruta
+ * YA significa "quiero crear o seguir con mi representación": si existe una
+ * representación en curso la retoma; si no, arranca sola el primer turno.
+ */
+export function Conversation() {
   const [hydrated, setHydrated] = useState(false)
   const [state, setState] = useState<RepresentationState | null>(null)
   const [thread, setThread] = useState<ChatMessage[]>([])
@@ -42,26 +39,6 @@ export function OnboardingFlow() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'end' })
   }, [thread, state])
-
-  // Hidratar al cargar: recupera el hilo y el estado si ya existe una representación.
-  useEffect(() => {
-    let alive = true
-    fetch('/api/representation')
-      .then((r) => r.json())
-      .then((data: { state: RepresentationState | null; thread: ChatMessage[] }) => {
-        if (!alive) return
-        setHydrated(true)
-        if (data.state) {
-          setState(data.state)
-          setThread((data.thread ?? []).map((m) => ({ role: m.role, content: m.content, card: m.card })))
-          if ((data.thread ?? []).length > 0) setPhase('chat')
-        }
-      })
-      .catch(() => alive && setHydrated(true))
-    return () => {
-      alive = false
-    }
-  }, [])
 
   const fireTurn = useCallback(async (inputs: string[]) => {
     const res = await fetch('/api/representation/turn', {
@@ -100,6 +77,42 @@ export function OnboardingFlow() {
     }
   }, [fireTurn])
 
+  // Hidratar al cargar: recupera el hilo y el estado si ya existe una
+  // representación; si no existe ninguna, arranca el turno inicial sola
+  // (llegar a /crear ya es la intención de "Crear").
+  useEffect(() => {
+    let alive = true
+    fetch('/api/representation')
+      .then((r) => r.json())
+      .then(async (data: { state: RepresentationState | null; thread: ChatMessage[] }) => {
+        if (!alive) return
+        setHydrated(true)
+        if (data.state) {
+          setState(data.state)
+          setThread((data.thread ?? []).map((m) => ({ role: m.role, content: m.content, card: m.card })))
+          return
+        }
+        if (!processingRef.current) {
+          processingRef.current = true
+          setBusy(true)
+          setOrb('thinking')
+          try {
+            await fireTurn([]) // arranque: ZEREZ se presenta y pregunta el nombre
+          } finally {
+            if (alive) {
+              processingRef.current = false
+              setBusy(false)
+              setOrb('idle')
+            }
+          }
+        }
+      })
+      .catch(() => alive && setHydrated(true))
+    return () => {
+      alive = false
+    }
+  }, [fireTurn])
+
   // La barra NUNCA se bloquea: los mensajes se encolan y se procesan en orden.
   const enqueue = useCallback(
     (text: string) => {
@@ -111,21 +124,6 @@ export function OnboardingFlow() {
     },
     [processQueue],
   )
-
-  const startCreate = useCallback(async () => {
-    setPhase('chat')
-    if (thread.length > 0 || processingRef.current) return
-    processingRef.current = true
-    setBusy(true)
-    setOrb('thinking')
-    try {
-      await fireTurn([]) // arranque: ZEREZ se presenta y pregunta el nombre
-    } finally {
-      processingRef.current = false
-      setBusy(false)
-      setOrb('idle')
-    }
-  }, [fireTurn, thread.length])
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -140,47 +138,6 @@ export function OnboardingFlow() {
   const understanding = state?.understanding ?? 0
   const goal = state?.goal ?? 80
 
-  // ── Pantalla de inicio ──────────────────────────────────────
-  if (phase === 'welcome') {
-    return (
-      <div className="min-h-screen bg-surface-000 text-ink" style={auraStyle}>
-        <Header company={null} user={null} />
-        <main className="mx-auto flex min-h-[calc(100vh-64px)] max-w-dock flex-col items-center justify-center gap-8 px-4 pb-24 text-center">
-          <Orb state="idle" size={80} />
-          <p className="max-w-conversation text-message text-ink-muted">
-            ZEREZ es la primera plataforma de representación digital del mercado. Aquí digitalizas la capacidad de tu
-            organización para representarse y relacionarse con sus clientes.
-          </p>
-          <h1 className="text-slogan text-ink zz-compact:text-question">¿Qué te gustaría hacer hoy?</h1>
-          <div className="grid w-full gap-3 sm:grid-cols-2">
-            {HOME_PATHS.map((p) =>
-              p.active ? (
-                <button
-                  key={p.title}
-                  type="button"
-                  onClick={startCreate}
-                  disabled={!hydrated}
-                  className="rounded-lg bg-surface-100 p-5 text-left shadow-card transition-shadow duration-base hover:shadow-float disabled:opacity-60"
-                >
-                  <p className="text-title">{p.title}</p>
-                  <p className="mt-1 text-body text-ink-muted">{p.desc}</p>
-                </button>
-              ) : (
-                <div key={p.title} className="rounded-lg bg-wash p-5 text-left opacity-70" aria-disabled>
-                  <p className="text-title">
-                    {p.title} <span className="ml-1 text-label uppercase text-ink-subtle">Próximamente</span>
-                  </p>
-                  <p className="mt-1 text-body text-ink-muted">{p.desc}</p>
-                </div>
-              ),
-            )}
-          </div>
-        </main>
-      </div>
-    )
-  }
-
-  // ── Conversación ────────────────────────────────────────────
   return (
     <div className="min-h-screen bg-surface-000 text-ink" style={auraStyle}>
       <Header company={state?.profile.company ?? null} user={state?.profile.user ?? null} />
@@ -207,7 +164,7 @@ export function OnboardingFlow() {
 
         <main className="mx-auto w-full max-w-conversation space-y-4">
           <div className="flex justify-center py-2">
-            <Orb state={orb} size={56} />
+            <Orb state={!hydrated ? 'thinking' : orb} size={56} />
           </div>
 
           {thread.map((m, i) =>
@@ -272,20 +229,6 @@ const auraStyle: CSSProperties = {
   backgroundImage:
     'radial-gradient(60% 50% at 15% 0%, var(--aura-cyan), transparent), radial-gradient(50% 40% at 90% 10%, var(--aura-violet), transparent), radial-gradient(40% 40% at 50% 100%, var(--aura-amber), transparent)',
   backgroundAttachment: 'fixed',
-}
-
-function Header({ company, user }: { company: string | null; user: string | null }) {
-  return (
-    <header className="sticky top-0 z-topbar flex items-center justify-between bg-surface-glass px-12 py-3 shadow-card backdrop-blur-glass zz-compact:px-4">
-      <span className="text-title font-bold tracking-tight">ZEREZ</span>
-      {company && (
-        <span className="text-caption text-ink-muted">
-          {company}
-          {user ? ` · ${user}` : ''}
-        </span>
-      )}
-    </header>
-  )
 }
 
 /** Rail del catálogo: módulos → submódulos con su % (calculado por el servidor). */

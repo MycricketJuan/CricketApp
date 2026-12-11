@@ -1,7 +1,7 @@
-import { OnboardingFlow } from './_onboarding/onboarding-flow'
+import { Home } from './_onboarding/home'
 
 export const dynamic = 'force-dynamic'
 
 export default function HomePage() {
-  return <OnboardingFlow />
+  return <Home />
 }
