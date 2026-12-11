@@ -1,14 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import {
-  addTurnCost,
-  appendMessage,
-  getOrCreateRepresentation,
-  loadRepresentationState,
-  recomputeUnderstanding,
-} from '@/lib/representation/db'
-import { runTurn } from '@/lib/representation/engine'
-import { stripMarkdown } from '@/lib/representation/format'
+import { appendMessage, getOrCreateRepresentation } from '@/lib/representation/db'
 import { resolveTenantContext } from '@/lib/representation/tenant'
+import { runAndRespond } from '@/lib/representation/turn-runner'
 
 export const dynamic = 'force-dynamic'
 
@@ -33,41 +26,11 @@ export async function POST(req: NextRequest) {
       await appendMessage(repId, ctx.tenantId, { role: 'user', content })
     }
 
-    // 2. Correr el turno (lee el hilo ya persistido).
-    const result = await runTurn({
-      representationId: repId,
-      tenantId: ctx.tenantId,
-      model: ctx.claudeModel ?? 'claude-sonnet-5-5',
-    })
+    // 2-4. Correr el turno (lee el hilo ya persistido), persistir la respuesta
+    // de ZEREZ con costo/tokens, recalcular entendimiento y devolver el estado.
+    const response = await runAndRespond(repId, ctx.tenantId, ctx.claudeModel ?? 'claude-sonnet-5-5')
 
-    // 3. Persistir el mensaje de ZEREZ con costo/tokens del turno.
-    // stripMarkdown es la red de seguridad: lo que se guarda y lo que se ve es lo mismo.
-    const text = stripMarkdown(result.text || (result.effects.ask?.question ?? ''))
-    await appendMessage(repId, ctx.tenantId, {
-      role: 'zerez',
-      content: text,
-      card: result.effects.card,
-      inputTokens: result.usage.inputTokens,
-      outputTokens: result.usage.outputTokens,
-      costUsd: result.usage.costUsd,
-      toolsUsed: result.toolsUsed,
-    })
-    await addTurnCost(repId, result.usage.inputTokens, result.usage.outputTokens, result.usage.costUsd)
-
-    // 4. Recalcular entendimiento (servidor) y devolver estado nuevo.
-    await recomputeUnderstanding(repId)
-    const state = await loadRepresentationState(repId)
-
-    return NextResponse.json({
-      state,
-      message: { role: 'zerez', content: text, card: result.effects.card ?? null },
-      effects: {
-        incomplete: result.effects.incomplete,
-        ask: result.effects.ask,
-        changedItems: result.effects.changedItems,
-        confirmedItems: result.effects.confirmedItems,
-      },
-    })
+    return NextResponse.json(response)
   } catch (err) {
     console.error('[representation/turn] POST', err)
     return NextResponse.json({ error: 'Error interno' }, { status: 500 })

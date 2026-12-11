@@ -1,10 +1,10 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { getItemMeta, getModuleOfSubmodule, getSubmodule, MODULES } from '@/lib/representation/catalog'
 import type { Coverage, RepCard, RepProfile, RepresentationState } from '@/lib/representation/types'
 import { Header } from './header'
-import { Orb, QuestionCard, UnderstandingMeter, type OrbState } from './ui'
+import { GhostButton, Orb, QuestionCard, UnderstandingMeter, type OrbState } from './ui'
 
 const COLOR_SWATCHES = ['#2563eb', '#10cba7', '#6f03fd', '#e11d48', '#f59e0b', '#0f1b4c'] as const
 
@@ -31,6 +31,17 @@ interface ChatMessage {
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+// El mensaje real de una fuente (persistido para que el modelo lo lea cada
+// turno) empieza con esta marca y puede traer varios miles de caracteres —
+// en la burbuja del usuario se muestra solo un resumen corto, nunca el texto
+// crudo extraído del sitio/documento.
+const SOURCE_PREFIX = /^\[Fuente añadida — ([^\]]+)\]/
+
+function toDisplayContent(content: string): string {
+  const match = content.match(SOURCE_PREFIX)
+  return match ? `📎 Compartí ${match[1]}.` : content
+}
+
 /**
  * Pantalla de la conversación "Crear", servida en /crear. Llegar a esta ruta
  * YA significa "quiero crear o seguir con mi representación": si existe una
@@ -43,10 +54,12 @@ export function Conversation() {
   const [orb, setOrb] = useState<OrbState>('idle')
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState('')
+  const [sourceUrl, setSourceUrl] = useState('')
 
   const queueRef = useRef<string[]>([])
   const processingRef = useRef(false)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const company = state?.profile.company || 'tu empresa'
 
@@ -66,25 +79,77 @@ export function Conversation() {
     }
   }, [thread, state])
 
-  const fireTurn = useCallback(async (inputs: string[]) => {
-    const res = await fetch('/api/representation/turn', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ inputs }),
-    })
-    if (!res.ok) {
-      setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema procesando eso. ¿Lo intentamos de nuevo?' }])
-      return
-    }
-    const data = (await res.json()) as {
-      state: RepresentationState
-      message: { role: 'zerez'; content: string; card: RepCard | null }
-    }
-    if (data.state) setState(data.state)
-    if (data.message?.content || data.message?.card) {
-      setThread((t) => [...t, { role: 'zerez', content: data.message.content, card: data.message.card }])
-    }
-  }, [])
+  // Aplica al estado local el resultado de un turno, venga de /turn (texto)
+  // o de /source (una fuente ya extraída) — ambas rutas devuelven la misma forma.
+  const applyTurnResult = useCallback(
+    (data: { state: RepresentationState; message: { role: 'zerez'; content: string; card: RepCard | null } }) => {
+      if (data.state) setState(data.state)
+      if (data.message?.content || data.message?.card) {
+        setThread((t) => [...t, { role: 'zerez', content: data.message.content, card: data.message.card }])
+      }
+    },
+    [],
+  )
+
+  const fireTurn = useCallback(
+    async (inputs: string[]) => {
+      const res = await fetch('/api/representation/turn', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ inputs }),
+      })
+      if (!res.ok) {
+        setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema procesando eso. ¿Lo intentamos de nuevo?' }])
+        return
+      }
+      applyTurnResult(await res.json())
+    },
+    [applyTurnResult],
+  )
+
+  // La barra NUNCA se bloquea para texto, pero una fuente (URL/documento) sí
+  // es una acción puntual: se procesa sola, con el mismo "busy" que el resto.
+  const submitSource = useCallback(
+    async (form: FormData, label: string) => {
+      if (processingRef.current) return
+      processingRef.current = true
+      setBusy(true)
+      setOrb('thinking')
+      setThread((t) => [...t, { role: 'user', content: `📎 Compartí ${label}.` }])
+      try {
+        const res = await fetch('/api/representation/source', { method: 'POST', body: form })
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { error?: string }
+          setThread((t) => [...t, { role: 'zerez', content: err.error || 'No pude procesar esa fuente. ¿Lo intentamos de nuevo?' }])
+          return
+        }
+        applyTurnResult(await res.json())
+      } finally {
+        processingRef.current = false
+        setBusy(false)
+        setOrb('idle')
+      }
+    },
+    [applyTurnResult],
+  )
+
+  const submitSourceUrl = useCallback(() => {
+    const url = sourceUrl.trim()
+    if (!url) return
+    setSourceUrl('')
+    const form = new FormData()
+    form.append('url', url)
+    void submitSource(form, `sitio web: ${url}`)
+  }, [sourceUrl, submitSource])
+
+  const submitSourceFile = useCallback(
+    (file: File) => {
+      const form = new FormData()
+      form.append('file', file)
+      void submitSource(form, `documento: ${file.name}`)
+    },
+    [submitSource],
+  )
 
   const processQueue = useCallback(async () => {
     if (processingRef.current) return
@@ -115,7 +180,7 @@ export function Conversation() {
         setHydrated(true)
         if (data.state) {
           setState(data.state)
-          setThread((data.thread ?? []).map((m) => ({ role: m.role, content: m.content, card: m.card })))
+          setThread((data.thread ?? []).map((m) => ({ role: m.role, content: toDisplayContent(m.content), card: m.card })))
           return
         }
         if (!processingRef.current) {
@@ -249,6 +314,17 @@ export function Conversation() {
               </QuestionCard>
             )}
 
+            {!busy && lastCard?.type === 'sources' && (
+              <SourceCard
+                url={sourceUrl}
+                onUrlChange={setSourceUrl}
+                onSubmitUrl={submitSourceUrl}
+                fileInputRef={fileInputRef}
+                onPickFile={(file) => submitSourceFile(file)}
+                onSkip={() => enqueue('No tengo una URL o documentos para compartir, sigamos con las preguntas.')}
+              />
+            )}
+
             <div ref={bottomRef} />
           </div>
 
@@ -360,6 +436,69 @@ function StepGuide({
         ))}
       </ol>
     </div>
+  )
+}
+
+/** Tarjeta para compartir una fuente (URL o documento) al inicio de la
+ * conversación: ZEREZ deduce de ahí antes de seguir preguntando. */
+function SourceCard({
+  url,
+  onUrlChange,
+  onSubmitUrl,
+  fileInputRef,
+  onPickFile,
+  onSkip,
+}: {
+  url: string
+  onUrlChange: (v: string) => void
+  onSubmitUrl: () => void
+  fileInputRef: RefObject<HTMLInputElement>
+  onPickFile: (file: File) => void
+  onSkip: () => void
+}) {
+  return (
+    <QuestionCard title="Tu sitio web o un documento" help="Un atajo: si tienes una URL o un catálogo/propuesta/brochure, deduzco la mayor parte yo solo.">
+      <div className="space-y-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            onSubmitUrl()
+          }}
+          className="flex items-center gap-2"
+        >
+          <input
+            value={url}
+            onChange={(e) => onUrlChange(e.target.value)}
+            placeholder="https://tuempresa.com"
+            aria-label="URL del sitio web"
+            className="min-w-0 flex-1 rounded-full bg-surface-200 px-4 py-2 text-body text-ink outline-none placeholder:text-ink-subtle"
+          />
+          <button
+            type="submit"
+            disabled={!url.trim()}
+            className="shrink-0 rounded-full bg-primary px-4 py-2 text-body font-semibold text-on-primary disabled:opacity-40"
+          >
+            Analizar sitio
+          </button>
+        </form>
+
+        <div className="flex items-center gap-3">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,.txt"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (file) onPickFile(file)
+            }}
+          />
+          <GhostButton onClick={() => fileInputRef.current?.click()}>Subir documento</GhostButton>
+          <GhostButton onClick={onSkip}>Prefiero continuar sin esto</GhostButton>
+        </div>
+      </div>
+    </QuestionCard>
   )
 }
 
