@@ -4,6 +4,7 @@ import { resolveTenantContext } from '@/lib/representation/tenant'
 import { runAndRespond } from '@/lib/representation/turn-runner'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 // POST /api/representation/turn
 // body: { inputs?: string[] }  — mensajes encolados del usuario (vacío = arranque)

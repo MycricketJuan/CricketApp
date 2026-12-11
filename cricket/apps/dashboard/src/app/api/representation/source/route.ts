@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { load } from 'cheerio'
 import { appendMessage, getOrCreateRepresentation, logEvent } from '@/lib/representation/db'
 import { resolveTenantContext } from '@/lib/representation/tenant'
-import { runAndRespond } from '@/lib/representation/turn-runner'
 
 export const dynamic = 'force-dynamic'
 // Fetch de la URL + turno con el modelo, en el mismo request (a diferencia de
@@ -110,8 +109,7 @@ export async function POST(req: NextRequest) {
     await appendMessage(repId, ctx.tenantId, { role: 'user', content })
     await logEvent(repId, ctx.tenantId, 'source_added', { label }, 'source_extraction')
 
-    const response = await runAndRespond(repId, ctx.tenantId, ctx.claudeModel ?? 'claude-sonnet-5-5')
-    return NextResponse.json(response)
+    return NextResponse.json({ ok: true, label })
   } catch (err) {
     console.error('[representation/source] POST', err)
     return NextResponse.json({ error: 'Error interno' }, { status: 500 })

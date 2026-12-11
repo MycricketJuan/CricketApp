@@ -2,30 +2,73 @@
 
 import type { ReactNode } from 'react'
 
-export type OrbState = 'idle' | 'thinking'
+export type OrbState = 'idle' | 'thinking' | 'scraping'
+export type SourcePhase = 'fetching' | 'analyzing' | 'done' | null
 
 export function Orb({ state, size = 64 }: { state: OrbState; size?: number }) {
+  const animClass = state === 'thinking' ? 'animate-spin' : 'animate-pulse'
+  const animDuration =
+    state === 'thinking'
+      ? 'var(--duration-orb-spin)'
+      : state === 'scraping'
+        ? '2s'
+        : 'var(--duration-orb-breathe)'
+
   return (
     <div aria-hidden className="relative grid place-items-center" style={{ width: size, height: size }}>
-      {/* Halo: un segundo aro más grande y difuso detrás de la esfera, como el brillo del mockup. */}
       <div
         className="absolute rounded-full bg-spark opacity-40 blur-xl"
         style={{ width: size * 1.6, height: size * 1.6 }}
       />
       <div
-        className={`relative rounded-full bg-spark shadow-glow ${state === 'thinking' ? 'animate-spin' : 'animate-pulse'}`}
-        style={{
-          width: size,
-          height: size,
-          animationDuration: state === 'thinking' ? 'var(--duration-orb-spin)' : 'var(--duration-orb-breathe)',
-        }}
+        className={`relative rounded-full bg-spark shadow-glow ${animClass}`}
+        style={{ width: size, height: size, animationDuration: animDuration }}
       >
-        {/* Brillo superior: un resalte de luz sobre el degradado de marca, no lo reemplaza. */}
         <div
           className="absolute inset-0 rounded-full"
           style={{ backgroundImage: 'radial-gradient(35% 35% at 30% 25%, rgba(255,255,255,0.65), transparent)' }}
         />
       </div>
+    </div>
+  )
+}
+
+export function ScrapingProgress({ phase }: { phase: SourcePhase }) {
+  if (!phase || phase === 'done') return null
+
+  const label = phase === 'fetching' ? 'Leyendo sitio…' : 'Analizando contenido…'
+  const progress = phase === 'fetching' ? 0.3 : 0.7
+
+  const size = 120
+  const strokeWidth = 6
+  const radius = (size - strokeWidth) / 2
+  const circumference = 2 * Math.PI * radius
+  const offset = circumference * (1 - progress)
+
+  return (
+    <div className="flex flex-col items-center gap-3 py-4">
+      <svg width={size} height={size} className="-rotate-90">
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          className="stroke-wash-strong"
+          strokeWidth={strokeWidth}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          className="stroke-primary transition-[stroke-dashoffset] duration-meter ease-rise"
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+        />
+      </svg>
+      <p className="text-caption text-ink-subtle">{label}</p>
     </div>
   )
 }

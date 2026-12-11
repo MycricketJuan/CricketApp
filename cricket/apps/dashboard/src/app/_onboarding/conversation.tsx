@@ -5,7 +5,7 @@ import { getItemMeta, getModuleOfSubmodule, getSubmodule, MODULES } from '@/lib/
 import type { Coverage, RepCard, RepProfile, RepresentationState } from '@/lib/representation/types'
 import { MenusCard, ReviewCard } from './cards'
 import { Header } from './header'
-import { GhostButton, Orb, QuestionCard, UnderstandingMeter, type OrbState } from './ui'
+import { GhostButton, Orb, QuestionCard, ScrapingProgress, UnderstandingMeter, type OrbState, type SourcePhase } from './ui'
 
 const COLOR_SWATCHES = ['#2563eb', '#10cba7', '#6f03fd', '#e11d48', '#f59e0b', '#0f1b4c'] as const
 
@@ -66,6 +66,7 @@ export function Conversation() {
   // un ítem, togglear un menú): no pasan por el turno de Claude ni por la
   // cola de la conversación, así que tienen su propio flag de "ocupado".
   const [cardBusy, setCardBusy] = useState(false)
+  const [sourcePhase, setSourcePhase] = useState<SourcePhase>(null)
 
   const queueRef = useRef<string[]>([])
   const processingRef = useRef(false)
@@ -122,14 +123,13 @@ export function Conversation() {
     [applyTurnResult],
   )
 
-  // La barra NUNCA se bloquea para texto, pero una fuente (URL/documento) sí
-  // es una acción puntual: se procesa sola, con el mismo "busy" que el resto.
   const submitSource = useCallback(
     async (form: FormData, label: string) => {
       if (processingRef.current) return
       processingRef.current = true
       setBusy(true)
-      setOrb('thinking')
+      setOrb('scraping')
+      setSourcePhase('fetching')
       setThread((t) => [...t, { role: 'user', content: `📎 Compartí ${label}.` }])
       try {
         const res = await fetch('/api/representation/source', { method: 'POST', body: form })
@@ -138,16 +138,20 @@ export function Conversation() {
           setThread((t) => [...t, { role: 'zerez', content: err.error || 'No pude procesar esa fuente. ¿Lo intentamos de nuevo?' }])
           return
         }
-        applyTurnResult(await res.json())
+        setSourcePhase('analyzing')
+        setOrb('thinking')
+        await fireTurn([])
       } catch {
         setThread((t) => [...t, { role: 'zerez', content: 'No pude procesar esa fuente. ¿Lo intentamos de nuevo?' }])
       } finally {
         processingRef.current = false
         setBusy(false)
         setOrb('idle')
+        setSourcePhase('done')
+        setTimeout(() => setSourcePhase(null), 1500)
       }
     },
-    [applyTurnResult],
+    [fireTurn],
   )
 
   const submitSourceUrl = useCallback(() => {
@@ -282,7 +286,27 @@ export function Conversation() {
         setHydrated(true)
         if (data.state) {
           setState(data.state)
-          setThread((data.thread ?? []).map((m) => ({ role: m.role, content: toDisplayContent(m.content), card: m.card })))
+          const rawThread = data.thread ?? []
+          setThread(rawThread.map((m) => ({ role: m.role, content: toDisplayContent(m.content), card: m.card })))
+
+          const lastRaw = rawThread.length > 0 ? rawThread[rawThread.length - 1] : null
+          if (lastRaw && lastRaw.role === 'user' && SOURCE_PREFIX.test(lastRaw.content) && !processingRef.current) {
+            processingRef.current = true
+            setBusy(true)
+            setOrb('thinking')
+            setSourcePhase('analyzing')
+            try {
+              await fireTurn([])
+            } finally {
+              if (alive) {
+                processingRef.current = false
+                setBusy(false)
+                setOrb('idle')
+                setSourcePhase('done')
+                setTimeout(() => alive && setSourcePhase(null), 1500)
+              }
+            }
+          }
           return
         }
         if (!processingRef.current) {
@@ -481,6 +505,7 @@ export function Conversation() {
             profile={state?.profile ?? {}}
             activeModuleTitle={activeModuleTitle}
             activeSubmoduleTitle={activeSubmoduleTitle}
+            sourcePhase={sourcePhase}
           />
         </aside>
       </div>
@@ -632,10 +657,12 @@ function ContextPanel({
   profile,
   activeModuleTitle,
   activeSubmoduleTitle,
+  sourcePhase,
 }: {
   profile: RepProfile
   activeModuleTitle?: string
   activeSubmoduleTitle?: string
+  sourcePhase?: SourcePhase
 }) {
   const fields: { label: string; value: string }[] = []
   if (profile.user) fields.push({ label: 'Usuario', value: profile.user })
@@ -644,30 +671,36 @@ function ContextPanel({
 
   return (
     <div className="space-y-4 rounded-lg bg-surface-100 p-5 shadow-card">
-      {activeModuleTitle && (
-        <p className="truncate text-caption text-ink-subtle">
-          {activeModuleTitle}
-          {activeSubmoduleTitle && <span> &rsaquo; {activeSubmoduleTitle}</span>}
-        </p>
-      )}
-      {fields.length > 0 ? (
-        <ul className="space-y-3">
-          {fields.map((f) => (
-            <li key={f.label} className="flex items-center justify-between gap-3">
-              <span className="text-caption text-ink-subtle">{f.label}</span>
-              {f.label === 'Color principal' ? (
-                <span className="inline-flex items-center gap-2 text-body text-ink">
-                  <span aria-hidden className="h-4 w-4 rounded-full" style={{ background: f.value }} />
-                  {f.value}
-                </span>
-              ) : (
-                <span className="truncate text-body text-ink">{f.value}</span>
-              )}
-            </li>
-          ))}
-        </ul>
+      {sourcePhase && sourcePhase !== 'done' ? (
+        <ScrapingProgress phase={sourcePhase} />
       ) : (
-        <p className="text-caption text-ink-subtle">Todavía no hay datos de la empresa.</p>
+        <>
+          {activeModuleTitle && (
+            <p className="truncate text-caption text-ink-subtle">
+              {activeModuleTitle}
+              {activeSubmoduleTitle && <span> &rsaquo; {activeSubmoduleTitle}</span>}
+            </p>
+          )}
+          {fields.length > 0 ? (
+            <ul className="space-y-3">
+              {fields.map((f) => (
+                <li key={f.label} className="flex items-center justify-between gap-3">
+                  <span className="text-caption text-ink-subtle">{f.label}</span>
+                  {f.label === 'Color principal' ? (
+                    <span className="inline-flex items-center gap-2 text-body text-ink">
+                      <span aria-hidden className="h-4 w-4 rounded-full" style={{ background: f.value }} />
+                      {f.value}
+                    </span>
+                  ) : (
+                    <span className="truncate text-body text-ink">{f.value}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-caption text-ink-subtle">Todavía no hay datos de la empresa.</p>
+          )}
+        </>
       )}
     </div>
   )
