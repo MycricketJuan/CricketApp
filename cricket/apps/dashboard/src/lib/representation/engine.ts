@@ -12,9 +12,10 @@ import { emptyEffects, executeTool, TOOLS, type TurnEffects } from './tools'
 
 const MAX_TOKENS = 1500
 // Normalmente 2 rondas alcanzan: una donde el modelo llama herramientas (con o
-// sin acuse breve) y otra donde ya ve el tool_result y cierra la idea.
-// MAX_ROUNDS es el tope de seguridad por si encadena varias tool_use.
-const MAX_ROUNDS = 3
+// sin acuse breve) y otra donde ya ve el tool_result y cierra la idea. Un
+// turno pesado (p.ej. registrar muchos ítems deducidos de una fuente grande)
+// puede necesitar una ronda extra de tool_use antes de poder cerrar.
+const MAX_ROUNDS = 4
 const HISTORY_LIMIT = 24
 
 export interface TurnResult {
@@ -113,7 +114,40 @@ export async function runTurn(args: {
     messages.push({ role: 'user', content: results })
   }
 
-  const text = lastNonEmptyText.trim()
+  let text = lastNonEmptyText.trim()
+
+  // Si se agotaron las rondas (o el modelo nunca dejó texto, p.ej. un turno
+  // de puro tool_use registrando muchos ítems de una fuente grande), el
+  // usuario NUNCA debe quedarse sin nada visible: se fuerza una llamada más,
+  // sin tools, para que el modelo cierre en prosa con el mismo contexto ya
+  // acumulado (incluidos los tool_result de este turno).
+  if (!text) {
+    console.warn('[representation/engine] turno sin texto de cierre, forzando respuesta sin tools', {
+      representationId,
+      toolsUsed,
+    })
+    const closing = await anthropic.messages.create({
+      model,
+      max_tokens: MAX_TOKENS,
+      system: [
+        { type: 'text', text: SYSTEM_PROMPT },
+        { type: 'text', text: context },
+      ],
+      messages,
+    })
+    inputTokens += closing.usage.input_tokens
+    outputTokens += closing.usage.output_tokens
+    text = closing.content
+      .filter((b): b is Anthropic.TextBlock => b.type === 'text')
+      .map((b) => b.text)
+      .join('')
+      .trim()
+  }
+
+  if (!text) {
+    text = 'Perdón, se me enredó la respuesta. ¿Seguimos con la siguiente pregunta o me cuentas en una frase qué querías decirme?'
+  }
+
   const costUsd = estimateCostUsd(model, inputTokens, outputTokens)
 
   return { text, effects, usage: { inputTokens, outputTokens, costUsd }, toolsUsed }

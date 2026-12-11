@@ -104,16 +104,20 @@ export function Conversation() {
 
   const fireTurn = useCallback(
     async (inputs: string[]) => {
-      const res = await fetch('/api/representation/turn', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ inputs }),
-      })
-      if (!res.ok) {
+      try {
+        const res = await fetch('/api/representation/turn', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ inputs }),
+        })
+        if (!res.ok) {
+          setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema procesando eso. ¿Lo intentamos de nuevo?' }])
+          return
+        }
+        applyTurnResult(await res.json())
+      } catch {
         setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema procesando eso. ¿Lo intentamos de nuevo?' }])
-        return
       }
-      applyTurnResult(await res.json())
     },
     [applyTurnResult],
   )
@@ -135,6 +139,8 @@ export function Conversation() {
           return
         }
         applyTurnResult(await res.json())
+      } catch {
+        setThread((t) => [...t, { role: 'zerez', content: 'No pude procesar esa fuente. ¿Lo intentamos de nuevo?' }])
       } finally {
         processingRef.current = false
         setBusy(false)
@@ -215,6 +221,8 @@ export function Conversation() {
         return
       }
       applyTurnResult(await res.json())
+    } catch {
+      setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema confirmando la revisión. ¿Lo intentamos de nuevo?' }])
     } finally {
       processingRef.current = false
       setBusy(false)
@@ -236,6 +244,8 @@ export function Conversation() {
           return
         }
         applyTurnResult(await res.json())
+      } catch {
+        setThread((t) => [...t, { role: 'zerez', content: 'Tuve un problema confirmando los menús. ¿Lo intentamos de nuevo?' }])
       } finally {
         setCardBusy(false)
       }
