@@ -1,12 +1,26 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
-import { MODULES } from '@/lib/representation/catalog'
-import type { Coverage, RepCard, RepresentationState } from '@/lib/representation/types'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { getItemMeta, getModuleOfSubmodule, getSubmodule, MODULES } from '@/lib/representation/catalog'
+import type { Coverage, RepCard, RepProfile, RepresentationState } from '@/lib/representation/types'
 import { Header } from './header'
 import { Orb, QuestionCard, UnderstandingMeter, type OrbState } from './ui'
 
 const COLOR_SWATCHES = ['#2563eb', '#10cba7', '#6f03fd', '#e11d48', '#f59e0b', '#0f1b4c'] as const
+
+// Pasos futuros: no existen en el catálogo todavía (son features nuevas —
+// simulador y flujo comercial —, no módulos de preguntas). Se muestran solo
+// como contexto de roadmap, igual que los caminos inactivos de Inicio.
+const FUTURE_STEPS = [
+  { title: 'Pruebas', tagline: 'Evalúa y mejora' },
+  { title: 'Activación', tagline: 'Ponla en línea' },
+] as const
+
+const STEP_TAGLINES: Record<string, string> = {
+  representacion: 'Define quién eres',
+  venta: 'Configura tu propuesta',
+  feedback: 'Escucha y aprende',
+}
 
 interface ChatMessage {
   role: 'zerez' | 'user'
@@ -37,7 +51,19 @@ export function Conversation() {
   const company = state?.profile.company || 'tu empresa'
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'end' })
+    // Doble rAF: espera a que el DOM nuevo (burbuja propia o respuesta de
+    // ZEREZ) ya esté pintado con su altura final antes de desplazar, para que
+    // dos turnos seguidos no compitan por una posición calculada a medias.
+    let raf2 = 0
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        bottomRef.current?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'end' })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(raf1)
+      cancelAnimationFrame(raf2)
+    }
   }, [thread, state])
 
   const fireTurn = useCallback(async (inputs: string[]) => {
@@ -138,11 +164,31 @@ export function Conversation() {
   const understanding = state?.understanding ?? 0
   const goal = state?.goal ?? 80
 
+  // Módulo/submódulo que la conversación está indagando ahora: primero lo que
+  // el turno más reciente dejó pendiente; si no hay nada pendiente, el
+  // submódulo real con menor cobertura. Alimenta tanto el paso expandido de
+  // la guía izquierda como el breadcrumb del panel derecho.
+  const active = useMemo(() => {
+    if (!state) return null
+    const targetId = state.pending.targets?.[0]
+    if (targetId) {
+      const meta = getItemMeta(targetId)
+      if (meta) return { moduleId: meta.module_id, submoduleId: meta.submodule_id }
+    }
+    if (state.submoduleCoverage.length === 0) return null
+    const lowest = [...state.submoduleCoverage].sort((a, b) => a.pct - b.pct)[0]
+    const mod = getModuleOfSubmodule(lowest.id)
+    return mod ? { moduleId: mod.id, submoduleId: lowest.id } : null
+  }, [state])
+
+  const activeModuleTitle = active ? MODULES.find((m) => m.id === active.moduleId)?.titulo : undefined
+  const activeSubmoduleTitle = active ? getSubmodule(active.submoduleId)?.titulo : undefined
+
   return (
-    <div className="min-h-screen bg-surface-000 text-ink" style={auraStyle}>
+    <div className="min-h-screen bg-surface-000 text-ink">
       <Header company={state?.profile.company ?? null} user={state?.profile.user ?? null} />
 
-      <div className="mx-auto flex max-w-page gap-8 px-12 pb-40 pt-8 zz-compact:px-4">
+      <div className="mx-auto flex max-w-page gap-8 px-12 pb-16 pt-8 zz-compact:px-4">
         <aside className="sticky top-24 hidden h-fit w-rail shrink-0 space-y-6 md:block zz-panel:hidden">
           <div className="space-y-4 rounded-lg bg-surface-100 p-5 shadow-card">
             <div className="flex items-center gap-3">
@@ -159,109 +205,207 @@ export function Conversation() {
             )}
           </div>
 
-          {state && <KnowledgeRail submoduleCoverage={state.submoduleCoverage} moduleCoverage={state.moduleCoverage} />}
+          <StepGuide
+            moduleCoverage={state?.moduleCoverage ?? []}
+            submoduleCoverage={state?.submoduleCoverage ?? []}
+            activeModuleId={active?.moduleId}
+            activeSubmoduleId={active?.submoduleId}
+          />
         </aside>
 
-        <main className="mx-auto w-full max-w-conversation space-y-4">
-          <div className="flex justify-center py-2">
-            <Orb state={!hydrated ? 'thinking' : orb} size={56} />
+        <main className="mx-auto flex w-full max-w-conversation flex-col">
+          <div className="flex-1 space-y-4">
+            <div className="flex justify-center py-2">
+              <Orb state={!hydrated ? 'thinking' : orb} size={64} />
+            </div>
+
+            {thread.map((m, i) =>
+              m.role === 'zerez' ? (
+                <p key={i} className="text-message text-ink whitespace-pre-wrap">
+                  {m.content}
+                </p>
+              ) : (
+                <div key={i} className="flex justify-end">
+                  {/* Burbuja del usuario: relleno suave + tinta. Nunca el color de marca (ilegible). */}
+                  <p className="max-w-[85%] rounded-lg bg-surface-200 px-4 py-2.5 text-body text-ink">{m.content}</p>
+                </div>
+              ),
+            )}
+
+            {!busy && lastCard?.type === 'color' && (
+              <QuestionCard title="Tu color principal" help="Es un atajo: también puedes escribir el color o su código hex abajo.">
+                <div className="flex flex-wrap items-center gap-3">
+                  {COLOR_SWATCHES.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-label={`Color ${c}`}
+                      onClick={() => pickColor(c)}
+                      className="h-9 w-9 rounded-full ring-offset-2 ring-offset-surface-100 transition-shadow duration-fast hover:ring-2 hover:ring-primary"
+                      style={{ background: c }}
+                    />
+                  ))}
+                </div>
+              </QuestionCard>
+            )}
+
+            <div ref={bottomRef} />
           </div>
 
-          {thread.map((m, i) =>
-            m.role === 'zerez' ? (
-              <p key={i} className="text-message text-ink whitespace-pre-wrap">
-                {m.content}
-              </p>
-            ) : (
-              <div key={i} className="flex justify-end">
-                {/* Burbuja del usuario: relleno suave + tinta. Nunca el color de marca (ilegible). */}
-                <p className="max-w-[85%] rounded-lg bg-surface-200 px-4 py-2.5 text-body text-ink">{m.content}</p>
-              </div>
-            ),
-          )}
-
-          {!busy && lastCard?.type === 'color' && (
-            <QuestionCard title="Tu color principal" help="Es un atajo: también puedes escribir el color o su código hex abajo.">
-              <div className="flex flex-wrap items-center gap-3">
-                {COLOR_SWATCHES.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-label={`Color ${c}`}
-                    onClick={() => pickColor(c)}
-                    className="h-9 w-9 rounded-full ring-offset-2 ring-offset-surface-100 transition-shadow duration-fast hover:ring-2 hover:ring-primary"
-                    style={{ background: c }}
-                  />
-                ))}
-              </div>
-            </QuestionCard>
-          )}
-
-          <div ref={bottomRef} />
+          {/* Composer de vidrio, SIEMPRE habilitado, anclado al fondo de esta
+              columna (no una barra de ancho completo): mientras ZEREZ procesa,
+              los mensajes se encolan. */}
+          <form
+            onSubmit={onSubmit}
+            className="sticky bottom-6 z-dock mt-6 flex items-center gap-2 rounded-full bg-surface-glass p-2 pl-5 shadow-float backdrop-blur-glass"
+          >
+            <input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={busy ? 'ZEREZ está escribiendo…' : 'Escribe tu respuesta'}
+              aria-label="Mensaje"
+              className="min-w-0 flex-1 bg-transparent text-body text-ink outline-none placeholder:text-ink-subtle"
+            />
+            <button
+              type="submit"
+              disabled={!draft.trim()}
+              className="rounded-full bg-primary px-5 py-2 text-body font-semibold text-on-primary disabled:opacity-40"
+            >
+              Enviar
+            </button>
+          </form>
         </main>
-      </div>
 
-      {/* Composer de vidrio, SIEMPRE habilitado. Mientras ZEREZ procesa, los mensajes se encolan. */}
-      <form
-        onSubmit={onSubmit}
-        className="fixed inset-x-0 bottom-6 z-dock mx-auto flex w-[calc(100%-32px)] max-w-dock items-center gap-2 rounded-full bg-surface-glass p-2 pl-5 shadow-float backdrop-blur-glass"
-      >
-        <input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder={busy ? 'ZEREZ está procesando… puedes seguir escribiendo' : 'Escribe tu respuesta'}
-          aria-label="Mensaje"
-          className="min-w-0 flex-1 bg-transparent text-body text-ink outline-none placeholder:text-ink-subtle"
-        />
-        <button
-          type="submit"
-          disabled={!draft.trim()}
-          className="rounded-full bg-primary px-5 py-2 text-body font-semibold text-on-primary disabled:opacity-40"
-        >
-          Enviar
-        </button>
-      </form>
+        <aside className="sticky top-24 hidden h-fit w-panel shrink-0 space-y-6 md:block zz-panel:hidden">
+          <ContextPanel
+            profile={state?.profile ?? {}}
+            activeModuleTitle={activeModuleTitle}
+            activeSubmoduleTitle={activeSubmoduleTitle}
+          />
+        </aside>
+      </div>
     </div>
   )
 }
 
-const auraStyle: CSSProperties = {
-  backgroundImage:
-    'radial-gradient(60% 50% at 15% 0%, var(--aura-cyan), transparent), radial-gradient(50% 40% at 90% 10%, var(--aura-violet), transparent), radial-gradient(40% 40% at 50% 100%, var(--aura-amber), transparent)',
-  backgroundAttachment: 'fixed',
-}
-
-/** Rail del catálogo: módulos → submódulos con su % (calculado por el servidor). */
-function KnowledgeRail({
-  submoduleCoverage,
+/** Guía izquierda: los 5 módulos como pasos numerados. Los 3 reales muestran
+ * su % (calculado por el servidor) y el activo se expande en sus submódulos;
+ * Pruebas/Activación son solo contexto de roadmap, deshabilitados. */
+function StepGuide({
   moduleCoverage,
+  submoduleCoverage,
+  activeModuleId,
+  activeSubmoduleId,
 }: {
-  submoduleCoverage: Coverage[]
   moduleCoverage: Coverage[]
+  submoduleCoverage: Coverage[]
+  activeModuleId?: string
+  activeSubmoduleId?: string
 }) {
   const subPct = new Map(submoduleCoverage.map((c) => [c.id, c.pct]))
   const modPct = new Map(moduleCoverage.map((c) => [c.id, c.pct]))
   return (
-    <div className="space-y-4 rounded-lg bg-surface-100 p-5 shadow-card">
-      <p className="text-label uppercase text-ink-subtle">Lo que sé</p>
-      <div className="space-y-4">
-        {MODULES.map((mod) => (
-          <div key={mod.id} className="space-y-1.5">
-            <div className="flex items-baseline justify-between">
-              <span className="text-title">{mod.titulo}</span>
-              <span className="text-numeral text-ink-muted">{Math.round(modPct.get(mod.id) ?? 0)}%</span>
+    <div className="rounded-lg bg-surface-100 p-5 shadow-card">
+      <p className="mb-4 text-label uppercase text-ink-subtle">Lo que sé</p>
+      <ol className="relative space-y-5 border-l border-wash-strong pl-5">
+        {MODULES.map((mod, i) => {
+          const isActive = mod.id === activeModuleId
+          return (
+            <li key={mod.id} className="relative">
+              <span className="absolute -left-[26px] top-0.5 grid h-5 w-5 place-items-center rounded-full bg-primary text-label text-on-primary">
+                {i + 1}
+              </span>
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate text-title">{mod.titulo}</p>
+                  <p className="truncate text-caption text-ink-subtle">{STEP_TAGLINES[mod.id]}</p>
+                </div>
+                <span className="shrink-0 text-numeral tabular-nums text-ink-muted">
+                  {Math.round(modPct.get(mod.id) ?? 0)}%
+                </span>
+              </div>
+              {isActive && (
+                <ul className="mt-2 space-y-1">
+                  {mod.submodulos.map((sub) => (
+                    <li
+                      key={sub.id}
+                      className={`flex items-center justify-between gap-2 text-caption ${
+                        sub.id === activeSubmoduleId ? 'font-semibold text-ink' : 'text-ink-muted'
+                      }`}
+                    >
+                      <span className="truncate">{sub.titulo}</span>
+                      <span className="shrink-0 text-numeral tabular-nums text-ink-subtle">
+                        {Math.round(subPct.get(sub.id) ?? 0)}%
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          )
+        })}
+        {FUTURE_STEPS.map((f, i) => (
+          <li key={f.title} className="relative opacity-50" aria-disabled>
+            <span className="absolute -left-[26px] top-0.5 grid h-5 w-5 place-items-center rounded-full bg-wash text-label text-ink-subtle">
+              {MODULES.length + i + 1}
+            </span>
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="min-w-0">
+                <p className="truncate text-title">{f.title}</p>
+                <p className="truncate text-caption text-ink-subtle">{f.tagline}</p>
+              </div>
+              <span className="shrink-0 text-label uppercase text-ink-subtle">Próximamente</span>
             </div>
-            <ul className="space-y-1">
-              {mod.submodulos.map((sub) => (
-                <li key={sub.id} className="flex items-center justify-between text-caption text-ink-muted">
-                  <span className="truncate">{sub.titulo}</span>
-                  <span className="text-numeral tabular-nums text-ink-subtle">{Math.round(subPct.get(sub.id) ?? 0)}%</span>
-                </li>
-              ))}
-            </ul>
-          </div>
+          </li>
         ))}
-      </div>
+      </ol>
+    </div>
+  )
+}
+
+/** Panel derecho: breadcrumb del módulo/submódulo activo + lo que ya se sabe
+ * de la empresa (solo informativo por ahora, sin datos nuevos del servidor). */
+function ContextPanel({
+  profile,
+  activeModuleTitle,
+  activeSubmoduleTitle,
+}: {
+  profile: RepProfile
+  activeModuleTitle?: string
+  activeSubmoduleTitle?: string
+}) {
+  const fields: { label: string; value: string }[] = []
+  if (profile.user) fields.push({ label: 'Usuario', value: profile.user })
+  if (profile.company) fields.push({ label: 'Empresa', value: profile.company })
+  if (profile.color) fields.push({ label: 'Color principal', value: profile.color })
+
+  return (
+    <div className="space-y-4 rounded-lg bg-surface-100 p-5 shadow-card">
+      {activeModuleTitle && (
+        <p className="truncate text-caption text-ink-subtle">
+          {activeModuleTitle}
+          {activeSubmoduleTitle && <span> &rsaquo; {activeSubmoduleTitle}</span>}
+        </p>
+      )}
+      {fields.length > 0 ? (
+        <ul className="space-y-3">
+          {fields.map((f) => (
+            <li key={f.label} className="flex items-center justify-between gap-3">
+              <span className="text-caption text-ink-subtle">{f.label}</span>
+              {f.label === 'Color principal' ? (
+                <span className="inline-flex items-center gap-2 text-body text-ink">
+                  <span aria-hidden className="h-4 w-4 rounded-full" style={{ background: f.value }} />
+                  {f.value}
+                </span>
+              ) : (
+                <span className="truncate text-body text-ink">{f.value}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-caption text-ink-subtle">Todavía no hay datos de la empresa.</p>
+      )}
     </div>
   )
 }

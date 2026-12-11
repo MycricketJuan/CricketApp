@@ -1,7 +1,6 @@
 'use client'
 
 import Link from 'next/link'
-import type { CSSProperties } from 'react'
 import { Header } from './header'
 import { Orb } from './ui'
 
@@ -15,15 +14,9 @@ const HOME_PATHS: { title: string; desc: string; active: boolean }[] = [
   { title: 'Conocer más', desc: 'Descubre qué es una representación digital y cómo transforma la relación con tus clientes.', active: false },
 ]
 
-const auraStyle: CSSProperties = {
-  backgroundImage:
-    'radial-gradient(60% 50% at 15% 0%, var(--aura-cyan), transparent), radial-gradient(50% 40% at 90% 10%, var(--aura-violet), transparent), radial-gradient(40% 40% at 50% 100%, var(--aura-amber), transparent)',
-  backgroundAttachment: 'fixed',
-}
-
 export function Home() {
   return (
-    <div className="min-h-screen bg-surface-000 text-ink" style={auraStyle}>
+    <div className="min-h-screen bg-surface-000 text-ink">
       <Header company={null} user={null} />
       <main className="mx-auto flex min-h-[calc(100vh-64px)] max-w-dock flex-col items-center justify-center gap-8 px-4 pb-24 text-center">
         <Orb state="idle" size={80} />

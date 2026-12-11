@@ -6,15 +6,27 @@ export type OrbState = 'idle' | 'thinking'
 
 export function Orb({ state, size = 64 }: { state: OrbState; size?: number }) {
   return (
-    <div
-      aria-hidden
-      className={`rounded-full bg-spark shadow-glow ${state === 'thinking' ? 'animate-spin' : 'animate-pulse'}`}
-      style={{
-        width: size,
-        height: size,
-        animationDuration: state === 'thinking' ? 'var(--duration-orb-spin)' : 'var(--duration-orb-breathe)',
-      }}
-    />
+    <div aria-hidden className="relative grid place-items-center" style={{ width: size, height: size }}>
+      {/* Halo: un segundo aro más grande y difuso detrás de la esfera, como el brillo del mockup. */}
+      <div
+        className="absolute rounded-full bg-spark opacity-40 blur-xl"
+        style={{ width: size * 1.6, height: size * 1.6 }}
+      />
+      <div
+        className={`relative rounded-full bg-spark shadow-glow ${state === 'thinking' ? 'animate-spin' : 'animate-pulse'}`}
+        style={{
+          width: size,
+          height: size,
+          animationDuration: state === 'thinking' ? 'var(--duration-orb-spin)' : 'var(--duration-orb-breathe)',
+        }}
+      >
+        {/* Brillo superior: un resalte de luz sobre el degradado de marca, no lo reemplaza. */}
+        <div
+          className="absolute inset-0 rounded-full"
+          style={{ backgroundImage: 'radial-gradient(35% 35% at 30% 25%, rgba(255,255,255,0.65), transparent)' }}
+        />
+      </div>
+    </div>
   )
 }
 

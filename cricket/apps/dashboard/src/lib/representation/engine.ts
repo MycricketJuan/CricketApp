@@ -11,9 +11,9 @@ import { computeFromKnowledge } from './understanding'
 import { emptyEffects, executeTool, TOOLS, type TurnEffects } from './tools'
 
 const MAX_TOKENS = 1500
-// El turno normal cabe en 1 ronda (texto + tool_use en el mismo mensaje, según
-// el prompt). MAX_ROUNDS es solo la red de seguridad para el caso raro en que
-// el modelo llama herramientas sin decir nada (ronda "silenciosa").
+// Normalmente 2 rondas alcanzan: una donde el modelo llama herramientas (con o
+// sin acuse breve) y otra donde ya ve el tool_result y cierra la idea.
+// MAX_ROUNDS es el tope de seguridad por si encadena varias tool_use.
 const MAX_ROUNDS = 3
 const HISTORY_LIMIT = 24
 
@@ -59,7 +59,10 @@ export async function runTurn(args: {
   const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! })
   const effects = emptyEffects()
   const toolsUsed: string[] = []
-  const textParts: string[] = []
+  // Se guarda el texto de la ronda más reciente no vacía (se sobrescribe, no se
+  // acumula): si el modelo separa un acuse breve de la continuación real, solo
+  // se muestra la continuación — nunca las dos concatenadas, ni el acuse solo.
+  let lastNonEmptyText = ''
   let inputTokens = 0
   let outputTokens = 0
 
@@ -97,24 +100,20 @@ export async function runTurn(args: {
       }
     }
 
-    if (roundText.trim()) {
-      // Esta ronda ya trae la respuesta para el usuario (texto + tools en el
-      // mismo mensaje, como pide el prompt): las tools ya se ejecutaron arriba,
-      // no hace falta una ronda adicional solo para que el modelo "comente" el
-      // resultado — eso era lo que producía el doble mensaje y la demora.
-      textParts.push(roundText)
-      break
-    }
+    if (roundText.trim()) lastNonEmptyText = roundText
 
-    if (response.stop_reason !== 'tool_use' || !hasToolUse) break
+    // Una ronda con tool_use NUNCA es la respuesta final, tenga o no texto: el
+    // modelo puede dejar la continuación real (la siguiente pregunta) para la
+    // ronda donde ya ve el tool_result. Cortar aquí dejaba la conversación
+    // muda tras un acuse breve ("Perfecto.") + tool_use. Solo se corta cuando
+    // el modelo ya no tiene más herramientas que llamar.
+    if (!hasToolUse || response.stop_reason !== 'tool_use') break
 
-    // Red de seguridad: el modelo llamó herramientas sin decir nada todavía
-    // (ronda silenciosa). Le devolvemos los tool_result para que continúe.
     messages.push({ role: 'assistant', content: response.content })
     messages.push({ role: 'user', content: results })
   }
 
-  const text = textParts.join('\n\n').trim()
+  const text = lastNonEmptyText.trim()
   const costUsd = estimateCostUsd(model, inputTokens, outputTokens)
 
   return { text, effects, usage: { inputTokens, outputTokens, costUsd }, toolsUsed }
