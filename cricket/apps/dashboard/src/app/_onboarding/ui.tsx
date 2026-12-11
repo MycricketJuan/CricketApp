@@ -73,6 +73,17 @@ export function ScrapingProgress({ phase }: { phase: SourcePhase }) {
   )
 }
 
+export function InlineScrapingIndicator({ phase }: { phase: SourcePhase }) {
+  if (!phase || phase === 'done') return null
+  const label = phase === 'fetching' ? 'Leyendo sitio…' : 'Analizando contenido…'
+  return (
+    <div role="status" aria-live="polite" className="flex items-center gap-2 py-3">
+      <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
+      <span className="text-caption text-ink-subtle">{label}</span>
+    </div>
+  )
+}
+
 export function UnderstandingMeter({ value, goal, label }: { value: number; goal: number; label: string }) {
   const reached = value >= goal
   return (

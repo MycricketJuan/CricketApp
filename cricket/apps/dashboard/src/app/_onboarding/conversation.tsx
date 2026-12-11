@@ -5,7 +5,7 @@ import { getItemMeta, getModuleOfSubmodule, getSubmodule, MODULES } from '@/lib/
 import type { Coverage, RepCard, RepProfile, RepresentationState } from '@/lib/representation/types'
 import { MenusCard, ReviewCard } from './cards'
 import { Header } from './header'
-import { GhostButton, Orb, QuestionCard, ScrapingProgress, UnderstandingMeter, type OrbState, type SourcePhase } from './ui'
+import { GhostButton, InlineScrapingIndicator, Orb, QuestionCard, ScrapingProgress, UnderstandingMeter, type OrbState, type SourcePhase } from './ui'
 
 const COLOR_SWATCHES = ['#2563eb', '#10cba7', '#6f03fd', '#e11d48', '#f59e0b', '#0f1b4c'] as const
 
@@ -510,6 +510,10 @@ export function Conversation() {
               <MenusCard menus={state.menus} busy={cardBusy} onConfirm={handleConfirmMenus} />
             )}
 
+            {sourcePhase && sourcePhase !== 'done' && (
+              <InlineScrapingIndicator phase={sourcePhase} />
+            )}
+
             <div ref={bottomRef} />
           </div>
 
@@ -523,7 +527,15 @@ export function Conversation() {
             <input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder={busy ? 'ZEREZ está escribiendo…' : 'Escribe tu respuesta'}
+              placeholder={
+                sourcePhase === 'fetching'
+                  ? 'Leyendo el sitio web…'
+                  : sourcePhase === 'analyzing'
+                    ? 'Analizando lo que encontré…'
+                    : busy
+                      ? 'ZEREZ está escribiendo…'
+                      : 'Escribe tu respuesta'
+              }
               aria-label="Mensaje"
               className="min-w-0 flex-1 bg-transparent text-body text-ink outline-none placeholder:text-ink-subtle"
             />
