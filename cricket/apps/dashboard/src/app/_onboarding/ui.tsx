@@ -126,6 +126,44 @@ export function QuestionCard({ title, help, children }: { title: string; help?: 
   )
 }
 
+export function StepCard({
+  step,
+  heading,
+  help,
+  children,
+}: {
+  step: number
+  heading: string
+  help?: string
+  children?: ReactNode
+}) {
+  return (
+    <section className="space-y-4 py-4">
+      <div className="flex items-center gap-3 text-caption text-ink-muted">
+        <span className="font-semibold tabular-nums">{String(step).padStart(2, '0')}</span>
+        <span className="h-px flex-1 bg-border-soft" />
+      </div>
+      <h2 className="text-question text-ink">{heading}</h2>
+      {help && <p className="text-body text-ink-muted">{help}</p>}
+      {children}
+    </section>
+  )
+}
+
+export function TypingIndicator() {
+  return (
+    <div className="flex items-center gap-1.5 py-3" role="status" aria-label="ZEREZ está escribiendo">
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="h-2 w-2 rounded-full bg-ink-muted animate-bounce"
+          style={{ animationDelay: `${i * 150}ms`, animationDuration: '0.8s' }}
+        />
+      ))}
+    </div>
+  )
+}
+
 export function PrimaryButton({
   children,
   onClick,

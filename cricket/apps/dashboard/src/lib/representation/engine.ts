@@ -10,7 +10,7 @@ import { buildContext, SYSTEM_PROMPT } from './prompts'
 import { computeFromKnowledge } from './understanding'
 import { emptyEffects, executeTool, TOOLS, type TurnEffects } from './tools'
 
-const MAX_TOKENS = 2000
+const MAX_TOKENS = 2500
 // Normalmente 2 rondas alcanzan: una donde el modelo llama herramientas (con o
 // sin acuse breve) y otra donde ya ve el tool_result y cierra la idea. Un
 // turno pesado (p.ej. registrar muchos ítems deducidos de una fuente grande)

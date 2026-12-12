@@ -213,6 +213,7 @@ export async function executeTool(
       const bad = targets.find((t) => !isValidItemId(t))
       if (bad) return `error: target desconocido "${bad}"`
       effects.ask = { question, targets }
+      if (!effects.card) effects.card = { type: 'question' }
       await setPending(representationId, { waiting_for: question, targets })
       return 'ok: pregunta registrada'
     }

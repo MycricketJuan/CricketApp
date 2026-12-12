@@ -5,9 +5,13 @@ import { getItemMeta, getModuleOfSubmodule, getSubmodule, MODULES } from '@/lib/
 import type { Coverage, RepCard, RepProfile, RepresentationState } from '@/lib/representation/types'
 import { MenusCard, ReviewCard } from './cards'
 import { Header } from './header'
-import { GhostButton, InlineScrapingIndicator, Orb, QuestionCard, ScrapingProgress, UnderstandingMeter, type OrbState, type SourcePhase } from './ui'
+import { GhostButton, InlineScrapingIndicator, Orb, ScrapingProgress, StepCard, TypingIndicator, UnderstandingMeter, type OrbState, type SourcePhase } from './ui'
 
-const COLOR_SWATCHES = ['#2563eb', '#10cba7', '#6f03fd', '#e11d48', '#f59e0b', '#0f1b4c'] as const
+const COLOR_SWATCHES = [
+  '#059669', '#10cba7', '#2563eb', '#7c3aed', '#a855f7',
+  '#ef4444', '#ec4899', '#f59e0b', '#1e293b', '#065f46',
+  '#6ee7b7', '#3b82f6', '#8b5cf6', '#f43f5e', '#fbbf24',
+] as const
 
 // Pasos futuros: no existen en el catálogo todavía (son features nuevas —
 // simulador y flujo comercial —, no módulos de preguntas). Se muestran solo
@@ -47,6 +51,27 @@ function toDisplayContent(content: string): string {
   const review = content.match(REVIEW_CONFIRM_PREFIX)
   if (review) return '✅ Confirmé toda la revisión.'
   return content
+}
+
+const STEP_CARD_TYPES = new Set(['question', 'color', 'sources', 'logo'])
+
+function computeStep(thread: ChatMessage[]): number {
+  return thread.filter((m) => m.role === 'zerez' && m.card && STEP_CARD_TYPES.has(m.card.type)).length
+}
+
+function stepHeading(card: RepCard, state: RepresentationState | null): string {
+  if (card.type === 'question') return state?.pending.waiting_for ?? ''
+  if (card.type === 'color') return '¿Cuál es el color principal de tu marca?'
+  if (card.type === 'sources') return `Comparte todo lo que me ayude a entender ${state?.profile.company ?? 'tu empresa'}`
+  if (card.type === 'logo') return '¿Tienes tu logo a mano?'
+  return ''
+}
+
+function stepHelp(card: RepCard): string | undefined {
+  if (card.type === 'color') return 'Elige el que más se acerque. Podrás cambiarlo después en cualquier momento. También puedes escribir el código hex abajo.'
+  if (card.type === 'sources') return 'Pega la URL de tu sitio o sube un catálogo, propuesta o brochure. Es opcional.'
+  if (card.type === 'logo') return 'PNG o SVG, de preferencia con fondo transparente.'
+  return undefined
 }
 
 /**
@@ -468,32 +493,45 @@ export function Conversation() {
               ),
             )}
 
-            {!busy && lastCard?.type === 'color' && (
-              <QuestionCard title="Tu color principal" help="Es un atajo: también puedes escribir el color o su código hex abajo.">
-                <div className="flex flex-wrap items-center gap-3">
-                  {COLOR_SWATCHES.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      aria-label={`Color ${c}`}
-                      onClick={() => pickColor(c)}
-                      className="h-9 w-9 rounded-full ring-offset-2 ring-offset-surface-100 transition-shadow duration-fast hover:ring-2 hover:ring-primary"
-                      style={{ background: c }}
-                    />
-                  ))}
-                </div>
-              </QuestionCard>
-            )}
-
-            {!busy && lastCard?.type === 'sources' && (
-              <SourceCard
-                url={sourceUrl}
-                onUrlChange={setSourceUrl}
-                onSubmitUrl={submitSourceUrl}
-                fileInputRef={fileInputRef}
-                onPickFile={(file) => submitSourceFile(file)}
-                onSkip={() => enqueue('No tengo una URL o documentos para compartir, sigamos con las preguntas.')}
-              />
+            {/* Step cards: question, color, sources, logo */}
+            {!busy && lastCard && STEP_CARD_TYPES.has(lastCard.type) && (
+              <StepCard step={computeStep(thread)} heading={stepHeading(lastCard, state)} help={stepHelp(lastCard)}>
+                {lastCard.type === 'color' && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    {COLOR_SWATCHES.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        aria-label={`Color ${c}`}
+                        onClick={() => pickColor(c)}
+                        className="h-9 w-9 rounded-full ring-offset-2 ring-offset-surface-100 transition-shadow duration-fast hover:ring-2 hover:ring-primary"
+                        style={{ background: c }}
+                      />
+                    ))}
+                  </div>
+                )}
+                {lastCard.type === 'sources' && (
+                  <SourceInputs
+                    url={sourceUrl}
+                    onUrlChange={setSourceUrl}
+                    onSubmitUrl={submitSourceUrl}
+                    fileInputRef={fileInputRef}
+                    onPickFile={(file) => submitSourceFile(file)}
+                    onSkip={() => enqueue('No tengo una URL o documentos para compartir, sigamos con las preguntas.')}
+                  />
+                )}
+                {lastCard.type === 'logo' && (
+                  <div className="flex items-center gap-3">
+                    <input ref={fileInputRef} type="file" accept=".png,.svg,.jpg,.jpeg" className="hidden" onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      e.target.value = ''
+                      if (file) enqueue(`Te comparto el logo: ${file.name}`)
+                    }} />
+                    <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-full bg-primary px-5 py-2.5 text-body font-semibold text-on-primary">Subir logo</button>
+                    <GhostButton onClick={() => enqueue('Lo subo después, sigamos.')}>Lo subo después</GhostButton>
+                  </div>
+                )}
+              </StepCard>
             )}
 
             {!busy && lastCard?.type === 'review' && state && (
@@ -509,6 +547,8 @@ export function Conversation() {
             {!busy && lastCard?.type === 'menus' && state && (
               <MenusCard menus={state.menus} busy={cardBusy} onConfirm={handleConfirmMenus} />
             )}
+
+            {busy && !sourcePhase && <TypingIndicator />}
 
             {sourcePhase && sourcePhase !== 'done' && (
               <InlineScrapingIndicator phase={sourcePhase} />
@@ -637,9 +677,7 @@ function StepGuide({
   )
 }
 
-/** Tarjeta para compartir una fuente (URL o documento) al inicio de la
- * conversación: ZEREZ deduce de ahí antes de seguir preguntando. */
-function SourceCard({
+function SourceInputs({
   url,
   onUrlChange,
   onSubmitUrl,
@@ -655,48 +693,46 @@ function SourceCard({
   onSkip: () => void
 }) {
   return (
-    <QuestionCard title="Tu sitio web o un documento" help="Un atajo: si tienes una URL o un catálogo/propuesta/brochure, deduzco la mayor parte yo solo.">
-      <div className="space-y-3">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            onSubmitUrl()
-          }}
-          className="flex items-center gap-2"
+    <div className="space-y-3">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          onSubmitUrl()
+        }}
+        className="flex items-center gap-2"
+      >
+        <input
+          value={url}
+          onChange={(e) => onUrlChange(e.target.value)}
+          placeholder="https://tuempresa.com"
+          aria-label="URL del sitio web"
+          className="min-w-0 flex-1 rounded-full bg-surface-200 px-4 py-2 text-body text-ink outline-none placeholder:text-ink-subtle"
+        />
+        <button
+          type="submit"
+          disabled={!url.trim()}
+          className="shrink-0 rounded-full bg-primary px-4 py-2 text-body font-semibold text-on-primary disabled:opacity-40"
         >
-          <input
-            value={url}
-            onChange={(e) => onUrlChange(e.target.value)}
-            placeholder="https://tuempresa.com"
-            aria-label="URL del sitio web"
-            className="min-w-0 flex-1 rounded-full bg-surface-200 px-4 py-2 text-body text-ink outline-none placeholder:text-ink-subtle"
-          />
-          <button
-            type="submit"
-            disabled={!url.trim()}
-            className="shrink-0 rounded-full bg-primary px-4 py-2 text-body font-semibold text-on-primary disabled:opacity-40"
-          >
-            Analizar sitio
-          </button>
-        </form>
+          Analizar sitio
+        </button>
+      </form>
 
-        <div className="flex items-center gap-3">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,.docx,.txt"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              e.target.value = ''
-              if (file) onPickFile(file)
-            }}
-          />
-          <GhostButton onClick={() => fileInputRef.current?.click()}>Subir documento</GhostButton>
-          <GhostButton onClick={onSkip}>Prefiero continuar sin esto</GhostButton>
-        </div>
+      <div className="flex items-center gap-3">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,.docx,.txt"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            e.target.value = ''
+            if (file) onPickFile(file)
+          }}
+        />
+        <GhostButton onClick={() => fileInputRef.current?.click()}>Subir documento</GhostButton>
+        <GhostButton onClick={onSkip}>Prefiero continuar sin esto</GhostButton>
       </div>
-    </QuestionCard>
+    </div>
   )
 }
 

@@ -56,7 +56,7 @@ export interface RepMessage {
   card?: RepCard | null
 }
 
-export type RepCardType = 'color' | 'logo' | 'sources' | 'review' | 'menus' | 'connectors'
+export type RepCardType = 'color' | 'logo' | 'sources' | 'review' | 'menus' | 'connectors' | 'question'
 
 export interface RepCard {
   type: RepCardType
