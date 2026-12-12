@@ -446,11 +446,15 @@ export function Conversation() {
   const activeSubmoduleTitle = active ? getSubmodule(active.submoduleId)?.titulo : undefined
 
   return (
-    <div className="min-h-screen bg-surface-000 text-ink">
+    <div className="flex h-screen flex-col overflow-hidden bg-surface-000 text-ink">
       <Header company={state?.profile.company ?? null} user={state?.profile.user ?? null} onReset={handleReset} />
 
-      <div className="mx-auto flex max-w-page gap-8 px-12 pb-16 pt-8 zz-compact:px-4">
-        <aside className="sticky top-24 hidden h-fit w-rail shrink-0 space-y-6 md:block zz-panel:hidden">
+      <div className="fixed right-10 top-20 z-topbar zz-panel:right-4 zz-panel:top-16">
+        <Orb state={!hydrated ? 'thinking' : orb} size={64} />
+      </div>
+
+      <div className="flex min-h-0 flex-1 gap-6 px-8 zz-compact:px-4">
+        <aside className="hidden w-rail shrink-0 space-y-6 overflow-hidden py-8 md:block zz-panel:hidden">
           <div className="space-y-4 rounded-lg bg-surface-100 p-5 shadow-card">
             <div className="flex items-center gap-3">
               <div className="grid h-10 w-10 place-items-center rounded-md bg-primary-tint text-title text-primary">
@@ -474,11 +478,8 @@ export function Conversation() {
           />
         </aside>
 
-        <main className="mx-auto flex w-full max-w-conversation flex-col">
+        <main className="mx-auto flex w-full max-w-conversation flex-col overflow-y-auto py-8">
           <div className="flex-1 space-y-4">
-            <div className="flex justify-center py-2">
-              <Orb state={!hydrated ? 'thinking' : orb} size={64} />
-            </div>
 
             {thread.map((m, i) =>
               m.role === 'zerez' ? (
@@ -562,7 +563,7 @@ export function Conversation() {
               los mensajes se encolan. */}
           <form
             onSubmit={onSubmit}
-            className="sticky bottom-6 z-dock mt-6 flex items-center gap-2 rounded-full bg-surface-glass p-2 pl-5 shadow-float backdrop-blur-glass"
+            className="sticky bottom-0 z-dock mt-6 mb-6 flex items-center gap-2 rounded-full bg-surface-glass p-2 pl-5 shadow-float backdrop-blur-glass"
           >
             <input
               value={draft}
@@ -589,7 +590,7 @@ export function Conversation() {
           </form>
         </main>
 
-        <aside className="sticky top-24 hidden h-fit w-panel shrink-0 space-y-6 md:block zz-panel:hidden">
+        <aside className="hidden w-panel shrink-0 space-y-6 overflow-hidden py-8 md:block zz-panel:hidden">
           <ContextPanel
             profile={state?.profile ?? {}}
             activeModuleTitle={activeModuleTitle}
