@@ -449,8 +449,8 @@ export function Conversation() {
     <div className="flex h-screen flex-col overflow-hidden bg-surface-000 text-ink">
       <Header company={state?.profile.company ?? null} user={state?.profile.user ?? null} onReset={handleReset} />
 
-      <div className="fixed right-10 top-20 z-topbar zz-panel:right-4 zz-panel:top-16">
-        <Orb state={!hydrated ? 'thinking' : orb} size={64} />
+      <div className="pointer-events-none fixed right-4 top-16 z-topbar hidden zz-panel:block">
+        <Orb state={!hydrated ? 'thinking' : orb} size={48} />
       </div>
 
       <div className="flex min-h-0 flex-1 gap-6 px-8 zz-compact:px-4">
@@ -478,7 +478,8 @@ export function Conversation() {
           />
         </aside>
 
-        <main className="mx-auto flex w-full max-w-conversation flex-col overflow-y-auto py-8">
+        <div className="flex flex-1 min-w-0 justify-center overflow-hidden">
+        <main className="flex w-full max-w-conversation flex-col overflow-y-auto py-8">
           <div className="flex-1 space-y-4">
 
             {thread.map((m, i) =>
@@ -589,8 +590,12 @@ export function Conversation() {
             </button>
           </form>
         </main>
+        </div>
 
         <aside className="hidden w-panel shrink-0 space-y-6 overflow-hidden py-8 md:block zz-panel:hidden">
+          <div className="flex justify-center">
+            <Orb state={!hydrated ? 'thinking' : orb} size={64} />
+          </div>
           <ContextPanel
             profile={state?.profile ?? {}}
             activeModuleTitle={activeModuleTitle}

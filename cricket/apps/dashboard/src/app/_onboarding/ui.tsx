@@ -14,18 +14,18 @@ export function Orb({ state, size = 64 }: { state: OrbState; size?: number }) {
         ? '2s'
         : 'var(--duration-orb-breathe)'
 
-  const ring = size * 0.08
+  const ring = size * 0.14
   const coreSize = size - ring * 2
-  const auraSize = size * 2.2
+  const auraSize = size * 2.4
 
   return (
-    <div aria-hidden className="relative grid place-items-center" style={{ width: auraSize, height: auraSize }}>
+    <div aria-hidden className="pointer-events-none relative grid place-items-center" style={{ width: auraSize, height: auraSize }}>
       <div
-        className="absolute rounded-full bg-spark opacity-30 blur-2xl"
+        className="absolute rounded-full bg-spark opacity-50 blur-3xl"
         style={{ width: auraSize, height: auraSize }}
       />
       <div
-        className={`relative grid place-items-center rounded-full bg-spark shadow-glow ${animClass}`}
+        className={`pointer-events-auto relative grid place-items-center rounded-full bg-spark shadow-glow ${animClass}`}
         style={{ width: size, height: size, animationDuration: animDuration }}
       >
         <div
@@ -33,12 +33,12 @@ export function Orb({ state, size = 64 }: { state: OrbState; size?: number }) {
           style={{
             width: coreSize,
             height: coreSize,
-            background: 'radial-gradient(circle at 38% 32%, #3a3a4a 0%, #1a1a2e 40%, #0a0a14 100%)',
+            background: 'radial-gradient(circle at 40% 35%, #1a1a2e 0%, #080810 35%, #000000 100%)',
           }}
         >
           <div
             className="h-full w-full rounded-full"
-            style={{ backgroundImage: 'radial-gradient(30% 30% at 32% 28%, rgba(255,255,255,0.18), transparent)' }}
+            style={{ backgroundImage: 'radial-gradient(25% 25% at 35% 30%, rgba(255,255,255,0.22), transparent)' }}
           />
         </div>
       </div>
