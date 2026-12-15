@@ -1,11 +1,26 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { getItemMeta, getModuleOfSubmodule, getSubmodule, MODULES } from '@/lib/representation/catalog'
 import type { Coverage, RepCard, RepProfile, RepresentationState } from '@/lib/representation/types'
 import { MenusCard, ReviewCard } from './cards'
 import { Header } from './header'
-import { GhostButton, InlineScrapingIndicator, Orb, ScrapingProgress, StepCard, TypingIndicator, UnderstandingMeter, type OrbState, type SourcePhase } from './ui'
+import {
+  BatchProgress,
+  GhostButton,
+  InlineScrapingIndicator,
+  OnboardingPrompt,
+  Orb,
+  ScrapingProgress,
+  SourcesAccumulator,
+  StepCard,
+  TypingIndicator,
+  UnderstandingMeter,
+  type OrbState,
+  type OnboardingPhase,
+  type PendingSource,
+  type SourcePhase,
+} from './ui'
 
 const COLOR_SWATCHES = [
   '#059669', '#10cba7', '#2563eb', '#7c3aed', '#a855f7',
@@ -13,9 +28,6 @@ const COLOR_SWATCHES = [
   '#6ee7b7', '#3b82f6', '#8b5cf6', '#f43f5e', '#fbbf24',
 ] as const
 
-// Pasos futuros: no existen en el catálogo todavía (son features nuevas —
-// simulador y flujo comercial —, no módulos de preguntas). Se muestran solo
-// como contexto de roadmap, igual que los caminos inactivos de Inicio.
 const FUTURE_STEPS = [
   { title: 'Pruebas', tagline: 'Evalúa y mejora' },
   { title: 'Activación', tagline: 'Ponla en línea' },
@@ -36,13 +48,7 @@ interface ChatMessage {
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-// El mensaje real de una fuente (persistido para que el modelo lo lea cada
-// turno) empieza con esta marca y puede traer varios miles de caracteres —
-// en la burbuja del usuario se muestra solo un resumen corto, nunca el texto
-// crudo extraído del sitio/documento.
 const SOURCE_PREFIX = /^\[Fuente añadida — ([^\]]+)\]/
-// Igual que SOURCE_PREFIX: el mensaje sintético que dispara "Confirmar todo"
-// en la tarjeta de revisión no se muestra literal en la burbuja del usuario.
 const REVIEW_CONFIRM_PREFIX = /^\[Revisión confirmada — (\d+) ítem\(s\) validados\]/
 
 function toDisplayContent(content: string): string {
@@ -74,11 +80,76 @@ function stepHelp(card: RepCard): string | undefined {
   return undefined
 }
 
-/**
- * Pantalla de la conversación "Crear", servida en /crear. Llegar a esta ruta
- * YA significa "quiero crear o seguir con mi representación": si existe una
- * representación en curso la retoma; si no, arranca sola el primer turno.
- */
+// ── Onboarding: static messages & detection ─────────────────────
+
+const WELCOME_TEXT =
+  'Hola, soy ZEREZ. Voy a construir la representación digital de tu empresa: un perfil conversacional que entiende tu negocio y habla con tus clientes 24/7.\n\nPara empezar necesito conocerte un poco. Después me puedes compartir información de tu empresa y la afinamos juntos.'
+
+function onboardingZerezMessage(phase: OnboardingPhase, profile: RepProfile): string {
+  switch (phase) {
+    case 'name':
+      return '¿Cómo te llamas?'
+    case 'company':
+      return `Mucho gusto, ${profile.user ?? 'bienvenido'}. ¿Cómo se llama tu empresa?`
+    case 'logo':
+      return `¿Tienes el logo de ${profile.company ?? 'tu empresa'} a mano?`
+    case 'color':
+      return `¿Cuál es el color principal de ${profile.company ?? 'tu empresa'}?`
+    case 'sources':
+      return `Ahora compárteme todo lo que me ayude a conocer ${profile.company ?? 'tu empresa'}: la URL de tu sitio web, catálogos, propuestas, brochures o cualquier documento que describa tu oferta, portafolio o equipo. Cuando tengas todo listo, le damos al botón para que yo lo analice.`
+    default:
+      return ''
+  }
+}
+
+const CORRECTION_PATTERNS = /\b(corrijo|cambio|no es|en realidad|mejor dicho|perdón|disculpa|perdona|no,)\b/i
+const HEX_PATTERN = /^#?[0-9a-f]{3,8}$/i
+const URL_PATTERN = /^https?:\/\//i
+
+function looksLikeUrl(text: string): boolean {
+  return URL_PATTERN.test(text.trim())
+}
+
+function isHexColor(text: string): boolean {
+  return HEX_PATTERN.test(text.trim().replace(/\s/g, ''))
+}
+
+function hasCorrection(text: string): boolean {
+  return CORRECTION_PATTERNS.test(text)
+}
+
+function isSimpleResponse(phase: OnboardingPhase, text: string): boolean {
+  const t = text.trim()
+  if (hasCorrection(t)) return false
+  switch (phase) {
+    case 'name':
+      return t.length <= 50 && !looksLikeUrl(t)
+    case 'company':
+      return t.length <= 80 && !looksLikeUrl(t)
+    case 'color':
+      return isHexColor(t)
+    case 'sources':
+      return looksLikeUrl(t)
+    default:
+      return false
+  }
+}
+
+function computePhase(profile: RepProfile | undefined, threadLen: number): OnboardingPhase {
+  if (!profile?.user) return 'name'
+  if (!profile?.company) return 'company'
+  if (!profile?.color) return 'color'
+  if (threadLen === 0) return 'sources'
+  return 'conversation'
+}
+
+let sourceIdCounter = 0
+function nextSourceId(): string {
+  return `src-${++sourceIdCounter}-${Date.now()}`
+}
+
+// ── Main component ──────────────────────────────────────────────
+
 export function Conversation() {
   const [hydrated, setHydrated] = useState(false)
   const [state, setState] = useState<RepresentationState | null>(null)
@@ -86,24 +157,28 @@ export function Conversation() {
   const [orb, setOrb] = useState<OrbState>('idle')
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState('')
-  const [sourceUrl, setSourceUrl] = useState('')
-  // Acciones mecánicas de las tarjetas de revisión/menús (confirmar o editar
-  // un ítem, togglear un menú): no pasan por el turno de Claude ni por la
-  // cola de la conversación, así que tienen su propio flag de "ocupado".
   const [cardBusy, setCardBusy] = useState(false)
   const [sourcePhase, setSourcePhase] = useState<SourcePhase>(null)
+
+  // Onboarding state
+  const [phase, setPhase] = useState<OnboardingPhase>('welcome')
+  const [pendingSources, setPendingSources] = useState<PendingSource[]>([])
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null)
+  const [showWelcome, setShowWelcome] = useState(false)
+  // Tracks whether we've passed through onboarding into conversation (even if profile has all fields,
+  // we might still be in sources phase if the user hasn't sent any messages to Claude yet)
+  // The onboarding chat trail — static messages shown before the real thread
+  const [onboardingTrail, setOnboardingTrail] = useState<ChatMessage[]>([])
 
   const queueRef = useRef<string[]>([])
   const processingRef = useRef(false)
   const bottomRef = useRef<HTMLDivElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
+  const logoInputRef = useRef<HTMLInputElement>(null)
 
-  const company = state?.profile.company || 'tu empresa'
+  const profile = state?.profile ?? ({} as RepProfile)
+  const company = profile.company || 'tu empresa'
 
   useEffect(() => {
-    // Doble rAF: espera a que el DOM nuevo (burbuja propia o respuesta de
-    // ZEREZ) ya esté pintado con su altura final antes de desplazar, para que
-    // dos turnos seguidos no compitan por una posición calculada a medias.
     let raf2 = 0
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
@@ -114,7 +189,9 @@ export function Conversation() {
       cancelAnimationFrame(raf1)
       cancelAnimationFrame(raf2)
     }
-  }, [thread, state])
+  }, [thread, onboardingTrail, phase, batchProgress])
+
+  // ── Conversation-phase helpers (unchanged from original) ──────
 
   const applyTurnResult = useCallback(
     (data: { state: RepresentationState; message: { role: 'zerez'; content: string; card: RepCard | null } }) => {
@@ -176,59 +253,6 @@ export function Conversation() {
     [applyTurnResult, pollForResponse],
   )
 
-  const submitSource = useCallback(
-    async (form: FormData, label: string) => {
-      if (processingRef.current) return
-      processingRef.current = true
-      setBusy(true)
-      setOrb('scraping')
-      setSourcePhase('fetching')
-      setThread((t) => [...t, { role: 'user', content: `📎 Compartí ${label}.` }])
-      try {
-        const res = await fetch('/api/representation/source', { method: 'POST', body: form })
-        if (!res.ok) {
-          const err = (await res.json().catch(() => ({}))) as { error?: string }
-          setThread((t) => [...t, { role: 'zerez', content: err.error || 'No pude procesar esa fuente. ¿Lo intentamos de nuevo?' }])
-          return
-        }
-        setSourcePhase('analyzing')
-        setOrb('thinking')
-        await fireTurn([])
-      } catch {
-        setThread((t) => [...t, { role: 'zerez', content: 'No pude procesar esa fuente. ¿Lo intentamos de nuevo?' }])
-      } finally {
-        processingRef.current = false
-        setBusy(false)
-        setOrb('idle')
-        setSourcePhase('done')
-        setTimeout(() => setSourcePhase(null), 1500)
-      }
-    },
-    [fireTurn],
-  )
-
-  const submitSourceUrl = useCallback(() => {
-    const url = sourceUrl.trim()
-    if (!url) return
-    setSourceUrl('')
-    const form = new FormData()
-    form.append('url', url)
-    void submitSource(form, `sitio web: ${url}`)
-  }, [sourceUrl, submitSource])
-
-  const submitSourceFile = useCallback(
-    (file: File) => {
-      const form = new FormData()
-      form.append('file', file)
-      void submitSource(form, `documento: ${file.name}`)
-    },
-    [submitSource],
-  )
-
-  // Confirmar o editar un ítem individual de la tarjeta de revisión: mutan el
-  // conocimiento directo en la base sin pasar por Claude, así que solo
-  // refrescan `state` — la tarjeta sigue montada y se achica sola a medida
-  // que los ítems dejan de ser `inferred`.
   const handleConfirmItem = useCallback(async (itemId: string) => {
     setCardBusy(true)
     try {
@@ -263,8 +287,6 @@ export function Conversation() {
     }
   }, [])
 
-  // "Confirmar todo" sí es un turno (ZEREZ sigue con los menús después), así
-  // que usa el mismo busy/orb/cola que el resto de la conversación.
   const handleConfirmAllReview = useCallback(async () => {
     if (processingRef.current) return
     processingRef.current = true
@@ -335,64 +357,6 @@ export function Conversation() {
     }
   }, [fireTurn])
 
-  // Hidratar al cargar: recupera el hilo y el estado si ya existe una
-  // representación; si no existe ninguna, arranca el turno inicial sola
-  // (llegar a /crear ya es la intención de "Crear").
-  useEffect(() => {
-    let alive = true
-    fetch('/api/representation')
-      .then((r) => r.json())
-      .then(async (data: { state: RepresentationState | null; thread: ChatMessage[] }) => {
-        if (!alive) return
-        setHydrated(true)
-        if (data.state) {
-          setState(data.state)
-          const rawThread = data.thread ?? []
-          setThread(rawThread.map((m) => ({ role: m.role, content: toDisplayContent(m.content), card: m.card })))
-
-          const lastRaw = rawThread.length > 0 ? rawThread[rawThread.length - 1] : null
-          if (lastRaw && lastRaw.role === 'user' && !processingRef.current) {
-            processingRef.current = true
-            setBusy(true)
-            setOrb('thinking')
-            if (SOURCE_PREFIX.test(lastRaw.content)) setSourcePhase('analyzing')
-            try {
-              const ok = await pollForResponse()
-              if (!ok && alive) await fireTurn([])
-            } finally {
-              if (alive) {
-                processingRef.current = false
-                setBusy(false)
-                setOrb('idle')
-                setSourcePhase('done')
-                setTimeout(() => alive && setSourcePhase(null), 1500)
-              }
-            }
-          }
-          return
-        }
-        if (!processingRef.current) {
-          processingRef.current = true
-          setBusy(true)
-          setOrb('thinking')
-          try {
-            await fireTurn([]) // arranque: ZEREZ se presenta y pregunta el nombre
-          } finally {
-            if (alive) {
-              processingRef.current = false
-              setBusy(false)
-              setOrb('idle')
-            }
-          }
-        }
-      })
-      .catch(() => alive && setHydrated(true))
-    return () => {
-      alive = false
-    }
-  }, [fireTurn, pollForResponse])
-
-  // La barra NUNCA se bloquea: los mensajes se encolan y se procesan en orden.
   const enqueue = useCallback(
     (text: string) => {
       const clean = text.trim()
@@ -404,31 +368,285 @@ export function Conversation() {
     [processQueue],
   )
 
+  // ── Profile save (direct, no Claude) ──────────────────────────
+
+  const saveProfile = useCallback(
+    async (field: string, value: string): Promise<RepProfile | null> => {
+      try {
+        const res = await fetch('/api/representation/profile', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ field, value }),
+        })
+        if (!res.ok) return null
+        const data = (await res.json()) as { ok: boolean; profile: RepProfile }
+        if (data.profile) {
+          setState((prev) => (prev ? { ...prev, profile: data.profile } : prev))
+        }
+        return data.profile ?? null
+      } catch {
+        return null
+      }
+    },
+    [],
+  )
+
+  // ── Onboarding: advance phase ─────────────────────────────────
+
+  const advancePhase = useCallback((nextPhase: OnboardingPhase, zerezMsg?: string) => {
+    if (zerezMsg) {
+      setOnboardingTrail((t) => [...t, { role: 'zerez', content: zerezMsg }])
+    }
+    setPhase(nextPhase)
+  }, [])
+
+  // ── Onboarding submit handler ─────────────────────────────────
+
+  const handleOnboardingSubmit = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim()
+      if (!trimmed) return
+
+      if (isSimpleResponse(phase, trimmed)) {
+        // Direct save — no Claude
+        setOnboardingTrail((t) => [...t, { role: 'user', content: trimmed }])
+
+        switch (phase) {
+          case 'name': {
+            await saveProfile('user', trimmed)
+            advancePhase('company', `Mucho gusto, ${trimmed}. ¿Cómo se llama tu empresa?`)
+            break
+          }
+          case 'company': {
+            await saveProfile('company', trimmed)
+            advancePhase('logo', `Perfecto, ${trimmed}.`)
+            break
+          }
+          case 'color': {
+            let hex = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
+            await saveProfile('color', hex)
+            advancePhase('sources', 'Anotado.')
+            break
+          }
+          case 'sources': {
+            // A URL typed into the composer during sources phase → accumulate it
+            const form = new FormData()
+            form.append('url', trimmed)
+            setPendingSources((s) => [...s, { id: nextSourceId(), type: 'url', label: trimmed, data: form }])
+            break
+          }
+        }
+      } else {
+        // Complex response → send to Claude
+        setOnboardingTrail((t) => [...t, { role: 'user', content: trimmed }])
+        setBusy(true)
+        setOrb('thinking')
+        try {
+          await fireTurn([trimmed])
+          // Re-compute phase from updated profile
+          const res = await fetch('/api/representation')
+          if (res.ok) {
+            const data = (await res.json()) as { state: RepresentationState | null; thread: ChatMessage[] }
+            if (data.state) {
+              setState(data.state)
+              // Don't overwrite thread — Claude's response is already added by fireTurn
+              const newPhase = computePhase(data.state.profile, 0)
+              if (newPhase !== 'conversation') {
+                setPhase(newPhase)
+              }
+            }
+          }
+        } finally {
+          setBusy(false)
+          setOrb('idle')
+        }
+      }
+    },
+    [phase, saveProfile, advancePhase, fireTurn],
+  )
+
+  // ── Onboarding: batch scraping ────────────────────────────────
+
+  const handleBatchAnalyze = useCallback(async () => {
+    if (pendingSources.length === 0) return
+    const sources = [...pendingSources]
+    setPhase('analyzing')
+    setBatchProgress({ current: 0, total: sources.length })
+    setOrb('scraping')
+
+    for (let i = 0; i < sources.length; i++) {
+      setBatchProgress({ current: i + 1, total: sources.length })
+      try {
+        await fetch('/api/representation/source', { method: 'POST', body: sources[i].data })
+      } catch {
+        // Individual source failure — continue with rest
+      }
+    }
+
+    // All sources processed — now let Claude summarize and start questions
+    setBatchProgress(null)
+    setOrb('thinking')
+    setBusy(true)
+    try {
+      await fireTurn([])
+    } finally {
+      setBusy(false)
+      setOrb('idle')
+      setPhase('conversation')
+      setPendingSources([])
+    }
+  }, [pendingSources, fireTurn])
+
+  const handleSkipSources = useCallback(async () => {
+    setOrb('thinking')
+    setBusy(true)
+    try {
+      await fireTurn([])
+    } finally {
+      setBusy(false)
+      setOrb('idle')
+      setPhase('conversation')
+    }
+  }, [fireTurn])
+
+  // ── Onboarding: logo handlers ─────────────────────────────────
+
+  const handleLogoUpload = useCallback((file: File) => {
+    setOnboardingTrail((t) => [...t, { role: 'user', content: `📎 Compartí el logo: ${file.name}` }])
+    advancePhase('color', 'Recibí el logo.')
+    // TODO: actual file upload to storage — for now just advance
+  }, [advancePhase])
+
+  const handleLogoSkip = useCallback(() => {
+    advancePhase('color')
+  }, [advancePhase])
+
+  // ── Onboarding: color picker ──────────────────────────────────
+
+  const handlePickColor = useCallback(
+    async (hex: string) => {
+      setOnboardingTrail((t) => [...t, { role: 'user', content: `Mi color principal es ${hex.toUpperCase()}.` }])
+      await saveProfile('color', hex)
+      advancePhase('sources', 'Anotado.')
+    },
+    [saveProfile, advancePhase],
+  )
+
+  // ── Onboarding: source accumulation ───────────────────────────
+
+  const handleAddSourceUrl = useCallback((url: string) => {
+    const form = new FormData()
+    form.append('url', url)
+    setPendingSources((s) => [...s, { id: nextSourceId(), type: 'url', label: url, data: form }])
+  }, [])
+
+  const handleAddSourceFile = useCallback((file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    setPendingSources((s) => [...s, { id: nextSourceId(), type: 'file', label: file.name, data: form }])
+  }, [])
+
+  const handleRemoveSource = useCallback((id: string) => {
+    setPendingSources((s) => s.filter((x) => x.id !== id))
+  }, [])
+
+  // ── Hydration ─────────────────────────────────────────────────
+
+  useEffect(() => {
+    let alive = true
+    fetch('/api/representation')
+      .then((r) => r.json())
+      .then(async (data: { state: RepresentationState | null; thread: ChatMessage[] }) => {
+        if (!alive) return
+        setHydrated(true)
+
+        if (data.state) {
+          setState(data.state)
+          const rawThread = data.thread ?? []
+          setThread(rawThread.map((m) => ({ role: m.role, content: toDisplayContent(m.content), card: m.card })))
+
+          // If there's a real thread with zerez messages, we're past onboarding
+          const hasRealThread = rawThread.some((m) => m.role === 'zerez')
+          if (hasRealThread) {
+            setPhase('conversation')
+
+            // Resume pending response if last message is from user
+            const lastRaw = rawThread.length > 0 ? rawThread[rawThread.length - 1] : null
+            if (lastRaw && lastRaw.role === 'user' && !processingRef.current) {
+              processingRef.current = true
+              setBusy(true)
+              setOrb('thinking')
+              if (SOURCE_PREFIX.test(lastRaw.content)) setSourcePhase('analyzing')
+              try {
+                const ok = await pollForResponse()
+                if (!ok && alive) await fireTurn([])
+              } finally {
+                if (alive) {
+                  processingRef.current = false
+                  setBusy(false)
+                  setOrb('idle')
+                  setSourcePhase('done')
+                  setTimeout(() => alive && setSourcePhase(null), 1500)
+                }
+              }
+            }
+          } else {
+            // Has representation but no real thread — resume onboarding
+            const p = computePhase(data.state.profile, 0)
+            setPhase(p)
+            setShowWelcome(p === 'name')
+          }
+          return
+        }
+
+        // No representation — start onboarding from scratch
+        setShowWelcome(true)
+        setPhase('welcome')
+        // Auto-advance from welcome to name after a short delay
+        setTimeout(() => {
+          if (alive) {
+            setPhase('name')
+          }
+        }, 100)
+      })
+      .catch(() => {
+        if (alive) {
+          setHydrated(true)
+          setShowWelcome(true)
+          setPhase('name')
+        }
+      })
+    return () => {
+      alive = false
+    }
+  }, [fireTurn, pollForResponse])
+
+  // ── Submit handler (routes to onboarding or conversation) ─────
+
   const onSubmit = (e: FormEvent) => {
     e.preventDefault()
     const text = draft
     setDraft('')
-    enqueue(text)
+    if (!text.trim()) return
+
+    if (phase !== 'conversation' && phase !== 'analyzing') {
+      void handleOnboardingSubmit(text)
+    } else {
+      enqueue(text)
+    }
   }
 
-  const pickColor = (hex: string) => enqueue(`Mi color principal es ${hex.toUpperCase()}.`)
-
-  // Archiva la representación activa (no borra nada) y recarga: la próxima
-  // hidratación ya no la encuentra y arranca una nueva desde cero — mismo
-  // camino que "sin ninguna representación todavía".
   const handleReset = useCallback(() => {
     if (!window.confirm('¿Reiniciar y empezar una representación nueva? Se perderá el progreso de esta.')) return
     void fetch('/api/representation/reset', { method: 'POST' }).finally(() => window.location.reload())
   }, [])
 
+  // ── Derived state ─────────────────────────────────────────────
+
   const lastCard = thread.length > 0 ? thread[thread.length - 1].card : null
   const understanding = state?.understanding ?? 0
   const goal = state?.goal ?? 80
 
-  // Módulo/submódulo que la conversación está indagando ahora: primero lo que
-  // el turno más reciente dejó pendiente; si no hay nada pendiente, el
-  // submódulo real con menor cobertura. Alimenta tanto el paso expandido de
-  // la guía izquierda como el breadcrumb del panel derecho.
   const active = useMemo(() => {
     if (!state) return null
     const targetId = state.pending.targets?.[0]
@@ -445,9 +663,14 @@ export function Conversation() {
   const activeModuleTitle = active ? MODULES.find((m) => m.id === active.moduleId)?.titulo : undefined
   const activeSubmoduleTitle = active ? getSubmodule(active.submoduleId)?.titulo : undefined
 
+  const isOnboarding = phase !== 'conversation'
+  const composerDisabled = phase === 'analyzing'
+
+  // ── Render ────────────────────────────────────────────────────
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-surface-000 text-ink">
-      <Header company={state?.profile.company ?? null} user={state?.profile.user ?? null} onReset={handleReset} />
+      <Header company={profile.company ?? null} user={profile.user ?? null} onReset={handleReset} />
 
       <div className="pointer-events-none fixed right-4 top-16 z-topbar hidden zz-panel:block">
         <Orb state={!hydrated ? 'thinking' : orb} size={48} />
@@ -458,10 +681,10 @@ export function Conversation() {
           <div className="space-y-4 rounded-lg bg-surface-100 p-5 shadow-card">
             <div className="flex items-center gap-3">
               <div className="grid h-10 w-10 place-items-center rounded-md bg-primary-tint text-title text-primary">
-                {(state?.profile.company || 'Z').charAt(0).toUpperCase()}
+                {(profile.company || 'Z').charAt(0).toUpperCase()}
               </div>
               <div className="min-w-0">
-                <p className="truncate text-title">{state?.profile.company || 'Tu empresa'}</p>
+                <p className="truncate text-title">{profile.company || 'Tu empresa'}</p>
                 <p className="text-caption text-ink-subtle">Representación digital</p>
               </div>
             </div>
@@ -482,6 +705,95 @@ export function Conversation() {
         <main className="flex w-full max-w-conversation flex-col overflow-y-auto py-8">
           <div className="flex-1 space-y-4">
 
+            {/* ── Onboarding trail ── */}
+            {showWelcome && <OnboardingPrompt text={WELCOME_TEXT} />}
+
+            {onboardingTrail.map((m, i) =>
+              m.role === 'zerez' ? (
+                <OnboardingPrompt key={`ob-${i}`} text={m.content} />
+              ) : (
+                <div key={`ob-${i}`} className="flex justify-end">
+                  <p className="max-w-[85%] rounded-lg bg-surface-200 px-4 py-2.5 text-body text-ink">{m.content}</p>
+                </div>
+              ),
+            )}
+
+            {/* ── Current onboarding phase prompt ── */}
+            {isOnboarding && phase !== 'welcome' && phase !== 'analyzing' && (
+              <>
+                {phase !== 'sources' && !onboardingTrail.some((m) => m.role === 'zerez' && m.content === onboardingZerezMessage(phase, profile)) && (
+                  <OnboardingPrompt text={onboardingZerezMessage(phase, profile)} />
+                )}
+
+                {phase === 'logo' && (
+                  <section className="space-y-4 py-4">
+                    <h2 className="text-question text-ink">¿Tienes el logo de {profile.company ?? 'tu empresa'} a mano?</h2>
+                    <p className="text-body text-ink-muted">PNG o SVG, de preferencia con fondo transparente.</p>
+                    <div className="flex items-center gap-3">
+                      <input
+                        ref={logoInputRef}
+                        type="file"
+                        accept=".png,.svg,.jpg,.jpeg"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0]
+                          e.target.value = ''
+                          if (file) handleLogoUpload(file)
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => logoInputRef.current?.click()}
+                        className="rounded-full bg-primary px-5 py-2.5 text-body font-semibold text-on-primary"
+                      >
+                        Subir logo
+                      </button>
+                      <GhostButton onClick={handleLogoSkip}>Lo subo después</GhostButton>
+                    </div>
+                  </section>
+                )}
+
+                {phase === 'color' && (
+                  <section className="space-y-4 py-4">
+                    <h2 className="text-question text-ink">¿Cuál es el color principal de {profile.company ?? 'tu empresa'}?</h2>
+                    <p className="text-body text-ink-muted">Elige el que más se acerque. Podrás cambiarlo después. También puedes escribir el código hex abajo.</p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {COLOR_SWATCHES.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          aria-label={`Color ${c}`}
+                          onClick={() => void handlePickColor(c)}
+                          className="h-9 w-9 rounded-full ring-offset-2 ring-offset-surface-100 transition-shadow duration-fast hover:ring-2 hover:ring-primary"
+                          style={{ background: c }}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {phase === 'sources' && (
+                  <>
+                    <OnboardingPrompt text={onboardingZerezMessage('sources', profile)} />
+                    <SourcesAccumulator
+                      sources={pendingSources}
+                      onAddUrl={handleAddSourceUrl}
+                      onAddFile={handleAddSourceFile}
+                      onRemove={handleRemoveSource}
+                      onAnalyze={handleBatchAnalyze}
+                      onSkip={handleSkipSources}
+                    />
+                  </>
+                )}
+              </>
+            )}
+
+            {/* ── Batch progress during analyzing ── */}
+            {phase === 'analyzing' && batchProgress && (
+              <BatchProgress current={batchProgress.current} total={batchProgress.total} />
+            )}
+
+            {/* ── Conversation-phase thread ── */}
             {thread.map((m, i) =>
               m.role === 'zerez' ? (
                 <p key={i} className="text-message text-ink whitespace-pre-wrap">
@@ -489,54 +801,19 @@ export function Conversation() {
                 </p>
               ) : (
                 <div key={i} className="flex justify-end">
-                  {/* Burbuja del usuario: relleno suave + tinta. Nunca el color de marca (ilegible). */}
                   <p className="max-w-[85%] rounded-lg bg-surface-200 px-4 py-2.5 text-body text-ink">{m.content}</p>
                 </div>
               ),
             )}
 
-            {/* Step cards: question, color, sources, logo */}
-            {!busy && lastCard && STEP_CARD_TYPES.has(lastCard.type) && (
+            {/* Step cards: question (conversation phase only) */}
+            {phase === 'conversation' && !busy && lastCard && STEP_CARD_TYPES.has(lastCard.type) && (
               <StepCard step={computeStep(thread)} heading={stepHeading(lastCard, state)} help={stepHelp(lastCard)}>
-                {lastCard.type === 'color' && (
-                  <div className="flex flex-wrap items-center gap-3">
-                    {COLOR_SWATCHES.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        aria-label={`Color ${c}`}
-                        onClick={() => pickColor(c)}
-                        className="h-9 w-9 rounded-full ring-offset-2 ring-offset-surface-100 transition-shadow duration-fast hover:ring-2 hover:ring-primary"
-                        style={{ background: c }}
-                      />
-                    ))}
-                  </div>
-                )}
-                {lastCard.type === 'sources' && (
-                  <SourceInputs
-                    url={sourceUrl}
-                    onUrlChange={setSourceUrl}
-                    onSubmitUrl={submitSourceUrl}
-                    fileInputRef={fileInputRef}
-                    onPickFile={(file) => submitSourceFile(file)}
-                    onSkip={() => enqueue('No tengo una URL o documentos para compartir, sigamos con las preguntas.')}
-                  />
-                )}
-                {lastCard.type === 'logo' && (
-                  <div className="flex items-center gap-3">
-                    <input ref={fileInputRef} type="file" accept=".png,.svg,.jpg,.jpeg" className="hidden" onChange={(e) => {
-                      const file = e.target.files?.[0]
-                      e.target.value = ''
-                      if (file) enqueue(`Te comparto el logo: ${file.name}`)
-                    }} />
-                    <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-full bg-primary px-5 py-2.5 text-body font-semibold text-on-primary">Subir logo</button>
-                    <GhostButton onClick={() => enqueue('Lo subo después, sigamos.')}>Lo subo después</GhostButton>
-                  </div>
-                )}
+                {lastCard.type === 'question' && null}
               </StepCard>
             )}
 
-            {!busy && lastCard?.type === 'review' && state && (
+            {phase === 'conversation' && !busy && lastCard?.type === 'review' && state && (
               <ReviewCard
                 items={state.knowledge.filter((k) => k.status === 'inferred')}
                 busy={cardBusy}
@@ -546,11 +823,11 @@ export function Conversation() {
               />
             )}
 
-            {!busy && lastCard?.type === 'menus' && state && (
+            {phase === 'conversation' && !busy && lastCard?.type === 'menus' && state && (
               <MenusCard menus={state.menus} busy={cardBusy} onConfirm={handleConfirmMenus} />
             )}
 
-            {busy && !sourcePhase && <TypingIndicator />}
+            {busy && !sourcePhase && phase !== 'analyzing' && <TypingIndicator />}
 
             {sourcePhase && sourcePhase !== 'done' && (
               <InlineScrapingIndicator phase={sourcePhase} />
@@ -559,9 +836,6 @@ export function Conversation() {
             <div ref={bottomRef} />
           </div>
 
-          {/* Composer de vidrio, SIEMPRE habilitado, anclado al fondo de esta
-              columna (no una barra de ancho completo): mientras ZEREZ procesa,
-              los mensajes se encolan. */}
           <form
             onSubmit={onSubmit}
             className="sticky bottom-0 z-dock mt-6 mb-6 flex items-center gap-2 rounded-full bg-surface-glass p-2 pl-5 shadow-float backdrop-blur-glass"
@@ -569,21 +843,30 @@ export function Conversation() {
             <input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              disabled={composerDisabled}
               placeholder={
-                sourcePhase === 'fetching'
-                  ? 'Leyendo el sitio web…'
-                  : sourcePhase === 'analyzing'
-                    ? 'Analizando lo que encontré…'
-                    : busy
-                      ? 'ZEREZ está escribiendo…'
-                      : 'Escribe tu respuesta'
+                phase === 'analyzing'
+                  ? 'Analizando fuentes...'
+                  : sourcePhase === 'fetching'
+                    ? 'Leyendo el sitio web…'
+                    : sourcePhase === 'analyzing'
+                      ? 'Analizando lo que encontré…'
+                      : busy
+                        ? 'ZEREZ está escribiendo…'
+                        : phase === 'name'
+                          ? 'Tu nombre'
+                          : phase === 'company'
+                            ? 'Nombre de tu empresa'
+                            : phase === 'color'
+                              ? '#hex o elige arriba'
+                              : 'Escribe tu respuesta'
               }
               aria-label="Mensaje"
-              className="min-w-0 flex-1 bg-transparent text-body text-ink outline-none placeholder:text-ink-subtle"
+              className="min-w-0 flex-1 bg-transparent text-body text-ink outline-none placeholder:text-ink-subtle disabled:cursor-not-allowed"
             />
             <button
               type="submit"
-              disabled={!draft.trim()}
+              disabled={!draft.trim() || composerDisabled}
               className="rounded-full bg-primary px-5 py-2 text-body font-semibold text-on-primary disabled:opacity-40"
             >
               Enviar
@@ -597,7 +880,7 @@ export function Conversation() {
             <Orb state={!hydrated ? 'thinking' : orb} size={64} />
           </div>
           <ContextPanel
-            profile={state?.profile ?? {}}
+            profile={profile}
             activeModuleTitle={activeModuleTitle}
             activeSubmoduleTitle={activeSubmoduleTitle}
             sourcePhase={sourcePhase}
@@ -608,9 +891,6 @@ export function Conversation() {
   )
 }
 
-/** Guía izquierda: los 5 módulos como pasos numerados. Los 3 reales muestran
- * su % (calculado por el servidor) y el activo se expande en sus submódulos;
- * Pruebas/Activación son solo contexto de roadmap, deshabilitados. */
 function StepGuide({
   moduleCoverage,
   submoduleCoverage,
@@ -683,67 +963,6 @@ function StepGuide({
   )
 }
 
-function SourceInputs({
-  url,
-  onUrlChange,
-  onSubmitUrl,
-  fileInputRef,
-  onPickFile,
-  onSkip,
-}: {
-  url: string
-  onUrlChange: (v: string) => void
-  onSubmitUrl: () => void
-  fileInputRef: RefObject<HTMLInputElement>
-  onPickFile: (file: File) => void
-  onSkip: () => void
-}) {
-  return (
-    <div className="space-y-3">
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          onSubmitUrl()
-        }}
-        className="flex items-center gap-2"
-      >
-        <input
-          value={url}
-          onChange={(e) => onUrlChange(e.target.value)}
-          placeholder="https://tuempresa.com"
-          aria-label="URL del sitio web"
-          className="min-w-0 flex-1 rounded-full bg-surface-200 px-4 py-2 text-body text-ink outline-none placeholder:text-ink-subtle"
-        />
-        <button
-          type="submit"
-          disabled={!url.trim()}
-          className="shrink-0 rounded-full bg-primary px-4 py-2 text-body font-semibold text-on-primary disabled:opacity-40"
-        >
-          Analizar sitio
-        </button>
-      </form>
-
-      <div className="flex items-center gap-3">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,.docx,.txt"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0]
-            e.target.value = ''
-            if (file) onPickFile(file)
-          }}
-        />
-        <GhostButton onClick={() => fileInputRef.current?.click()}>Subir documento</GhostButton>
-        <GhostButton onClick={onSkip}>Prefiero continuar sin esto</GhostButton>
-      </div>
-    </div>
-  )
-}
-
-/** Panel derecho: breadcrumb del módulo/submódulo activo + lo que ya se sabe
- * de la empresa (solo informativo por ahora, sin datos nuevos del servidor). */
 function ContextPanel({
   profile,
   activeModuleTitle,

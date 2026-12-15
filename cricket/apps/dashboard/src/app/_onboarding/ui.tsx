@@ -209,3 +209,162 @@ export function GhostButton({ children, onClick }: { children: ReactNode; onClic
     </button>
   )
 }
+
+// ── Onboarding components ──────────────────────────────────────
+
+export type OnboardingPhase =
+  | 'welcome'
+  | 'name'
+  | 'company'
+  | 'logo'
+  | 'color'
+  | 'sources'
+  | 'analyzing'
+  | 'conversation'
+
+export interface PendingSource {
+  id: string
+  type: 'url' | 'file'
+  label: string
+  data: FormData
+}
+
+export function OnboardingPrompt({ text }: { text: string }) {
+  return <p className="text-message text-ink whitespace-pre-wrap">{text}</p>
+}
+
+export function SourcesAccumulator({
+  sources,
+  onAddUrl,
+  onAddFile,
+  onRemove,
+  onAnalyze,
+  onSkip,
+}: {
+  sources: PendingSource[]
+  onAddUrl: (url: string) => void
+  onAddFile: (file: File) => void
+  onRemove: (id: string) => void
+  onAnalyze: () => void
+  onSkip: () => void
+}) {
+  return (
+    <section className="space-y-4 py-4">
+      <UrlAdder onAdd={onAddUrl} />
+
+      <div className="flex items-center gap-3">
+        <FileAdder onAdd={onAddFile} />
+      </div>
+
+      {sources.length > 0 && (
+        <ul className="space-y-2">
+          {sources.map((s) => (
+            <SourceItem key={s.id} source={s} onRemove={() => onRemove(s.id)} />
+          ))}
+        </ul>
+      )}
+
+      <div className="flex items-center gap-3 pt-2">
+        <button
+          type="button"
+          onClick={onAnalyze}
+          disabled={sources.length === 0}
+          className="rounded-full bg-primary px-6 py-2.5 text-body font-semibold text-on-primary transition-colors duration-fast hover:bg-primary-hover disabled:opacity-40"
+        >
+          Comenzar analisis
+        </button>
+        <GhostButton onClick={onSkip}>Continuar sin fuentes</GhostButton>
+      </div>
+    </section>
+  )
+}
+
+function UrlAdder({ onAdd }: { onAdd: (url: string) => void }) {
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        const input = e.currentTarget.elements.namedItem('source-url') as HTMLInputElement
+        const val = input.value.trim()
+        if (val) {
+          onAdd(val)
+          input.value = ''
+        }
+      }}
+      className="flex items-center gap-2"
+    >
+      <input
+        name="source-url"
+        placeholder="https://tuempresa.com"
+        aria-label="URL para analizar"
+        className="min-w-0 flex-1 rounded-full bg-surface-200 px-4 py-2 text-body text-ink outline-none placeholder:text-ink-subtle"
+      />
+      <button
+        type="submit"
+        className="shrink-0 rounded-full bg-primary px-4 py-2 text-body font-semibold text-on-primary"
+      >
+        Agregar
+      </button>
+    </form>
+  )
+}
+
+function FileAdder({ onAdd }: { onAdd: (file: File) => void }) {
+  return (
+    <>
+      <input
+        id="source-file-input"
+        type="file"
+        accept=".pdf,.docx,.txt"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (file) onAdd(file)
+        }}
+      />
+      <GhostButton onClick={() => document.getElementById('source-file-input')?.click()}>
+        Subir documento
+      </GhostButton>
+    </>
+  )
+}
+
+function SourceItem({ source, onRemove }: { source: PendingSource; onRemove: () => void }) {
+  return (
+    <li className="flex items-center gap-3 rounded-lg bg-surface-100 px-4 py-2.5">
+      <span className="text-body" aria-hidden>
+        {source.type === 'url' ? '🌐' : '📄'}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-body text-ink">{source.label}</span>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Quitar ${source.label}`}
+        className="shrink-0 text-body text-ink-muted transition-colors hover:text-ink"
+      >
+        &times;
+      </button>
+    </li>
+  )
+}
+
+export function BatchProgress({ current, total }: { current: number; total: number }) {
+  const pct = total > 0 ? Math.round((current / total) * 100) : 0
+  return (
+    <div className="space-y-3 py-4">
+      <div className="flex items-center gap-2">
+        <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
+        <span className="text-body text-ink">
+          Analizando fuente {current} de {total}...
+        </span>
+      </div>
+      <div className="h-2 overflow-hidden rounded-full bg-wash">
+        <div
+          className="h-full rounded-full bg-spark transition-[width] duration-meter"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  )
+}
