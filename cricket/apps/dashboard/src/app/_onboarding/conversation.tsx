@@ -104,7 +104,6 @@ function onboardingZerezMessage(phase: OnboardingPhase, profile: RepProfile): st
   }
 }
 
-const CORRECTION_PATTERNS = /\b(corrijo|cambio|no es|en realidad|mejor dicho|perdón|disculpa|perdona|no,)\b/i
 const HEX_PATTERN = /^#?[0-9a-f]{3,8}$/i
 const URL_PATTERN = /^https?:\/\//i
 
@@ -116,30 +115,28 @@ function isHexColor(text: string): boolean {
   return HEX_PATTERN.test(text.trim().replace(/\s/g, ''))
 }
 
-function hasCorrection(text: string): boolean {
-  return CORRECTION_PATTERNS.test(text)
+function extractName(text: string): string {
+  let t = text.trim()
+  t = t.replace(/^(me llamo|soy|mi nombre es|hola,?\s*(me llamo|soy)?)\s*/i, '')
+  const cut = t.search(/[,.\n]/)
+  if (cut > 2) t = t.substring(0, cut).trim()
+  if (t.length > 50) t = t.substring(0, 50).trim()
+  return t || text.trim().substring(0, 50)
 }
 
-function isSimpleResponse(phase: OnboardingPhase, text: string): boolean {
-  const t = text.trim()
-  if (hasCorrection(t)) return false
-  switch (phase) {
-    case 'name':
-      return t.length <= 50 && !looksLikeUrl(t)
-    case 'company':
-      return t.length <= 80 && !looksLikeUrl(t)
-    case 'color':
-      return isHexColor(t)
-    case 'sources':
-      return looksLikeUrl(t)
-    default:
-      return false
-  }
+function extractCompanyName(text: string): string {
+  let t = text.trim()
+  t = t.replace(/^(somos|es|se llama|mi empresa es|la empresa se llama|la empresa es|nuestra empresa es|trabajamos en)\s*/i, '')
+  const cut = t.search(/[,.\n]/)
+  if (cut > 3) t = t.substring(0, cut).trim()
+  if (t.length > 60) t = t.substring(0, 60).trim()
+  return t || text.trim().substring(0, 60)
 }
 
 function computePhase(profile: RepProfile | undefined, threadLen: number): OnboardingPhase {
   if (!profile?.user) return 'name'
   if (!profile?.company) return 'company'
+  if (!profile?.logo_url && !profile?.color) return 'logo'
   if (!profile?.color) return 'color'
   if (threadLen === 0) return 'sources'
   return 'conversation'
@@ -406,66 +403,43 @@ export function Conversation() {
   // ── Onboarding submit handler ─────────────────────────────────
 
   const handleOnboardingSubmit = useCallback(
-    async (text: string) => {
+    (text: string) => {
       const trimmed = text.trim()
       if (!trimmed) return
 
-      if (isSimpleResponse(phase, trimmed)) {
-        // Direct save — no Claude
-        setOnboardingTrail((t) => [...t, { role: 'user', content: trimmed }])
+      setOnboardingTrail((t) => [...t, { role: 'user', content: trimmed }])
 
-        switch (phase) {
-          case 'name': {
-            await saveProfile('user', trimmed)
-            advancePhase('company', `Mucho gusto, ${trimmed}. ¿Cómo se llama tu empresa?`)
-            break
-          }
-          case 'company': {
-            await saveProfile('company', trimmed)
-            advancePhase('logo', `Perfecto, ${trimmed}.`)
-            break
-          }
-          case 'color': {
-            let hex = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
-            await saveProfile('color', hex)
-            advancePhase('sources', 'Anotado.')
-            break
-          }
-          case 'sources': {
-            // A URL typed into the composer during sources phase → accumulate it
+      switch (phase) {
+        case 'name': {
+          const name = extractName(trimmed)
+          advancePhase('company', `Mucho gusto, ${name}. ¿Cómo se llama tu empresa?`)
+          void saveProfile('user', name)
+          break
+        }
+        case 'company': {
+          const company = extractCompanyName(trimmed)
+          advancePhase('logo', `Perfecto, ${company}.`)
+          void saveProfile('company', company)
+          break
+        }
+        case 'color': {
+          let hex = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
+          if (!isHexColor(hex)) hex = '#2563eb'
+          advancePhase('sources', 'Anotado.')
+          void saveProfile('color', hex)
+          break
+        }
+        case 'sources': {
+          if (looksLikeUrl(trimmed)) {
             const form = new FormData()
             form.append('url', trimmed)
             setPendingSources((s) => [...s, { id: nextSourceId(), type: 'url', label: trimmed, data: form }])
-            break
           }
-        }
-      } else {
-        // Complex response → send to Claude
-        setOnboardingTrail((t) => [...t, { role: 'user', content: trimmed }])
-        setBusy(true)
-        setOrb('thinking')
-        try {
-          await fireTurn([trimmed])
-          // Re-compute phase from updated profile
-          const res = await fetch('/api/representation')
-          if (res.ok) {
-            const data = (await res.json()) as { state: RepresentationState | null; thread: ChatMessage[] }
-            if (data.state) {
-              setState(data.state)
-              // Don't overwrite thread — Claude's response is already added by fireTurn
-              const newPhase = computePhase(data.state.profile, 0)
-              if (newPhase !== 'conversation') {
-                setPhase(newPhase)
-              }
-            }
-          }
-        } finally {
-          setBusy(false)
-          setOrb('idle')
+          break
         }
       }
     },
-    [phase, saveProfile, advancePhase, fireTurn],
+    [phase, saveProfile, advancePhase],
   )
 
   // ── Onboarding: batch scraping ────────────────────────────────
@@ -589,9 +563,11 @@ export function Conversation() {
           const rawThread = data.thread ?? []
           setThread(rawThread.map((m) => ({ role: m.role, content: toDisplayContent(m.content), card: m.card })))
 
-          // If there's a real thread with zerez messages, we're past onboarding
+          // Check if profile is complete before entering conversation mode
+          const profilePhase = computePhase(data.state.profile, rawThread.length)
           const hasRealThread = rawThread.some((m) => m.role === 'zerez')
-          if (hasRealThread) {
+
+          if (hasRealThread && profilePhase === 'conversation') {
             setPhase('conversation')
 
             // Resume pending response if last message is from user
@@ -615,8 +591,8 @@ export function Conversation() {
               }
             }
           } else {
-            // Has representation but no real thread — resume onboarding
-            const p = computePhase(data.state.profile, 0)
+            // Profile incomplete — resume onboarding from the missing step
+            const p = profilePhase !== 'conversation' ? profilePhase : computePhase(data.state.profile, 0)
             setPhase(p)
             setShowWelcome(p === 'name')
           }
