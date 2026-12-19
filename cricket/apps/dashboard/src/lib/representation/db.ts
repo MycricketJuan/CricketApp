@@ -323,12 +323,18 @@ export async function setPending(
   await db.from('representations').update({ pending }).eq('id', representationId)
 }
 
-/** Marca una representación como `archived` para que deje de ser "la activa"
- * (findRepresentation la excluye) sin borrar su hilo/conocimiento — usado por
- * el botón de reinicio de pruebas: la próxima carga crea una nueva. */
-export async function archiveRepresentation(representationId: string): Promise<void> {
+/** Archiva TODAS las representaciones activas del tenant+usuario para que
+ * la próxima carga cree una nueva desde cero. Archiva por tenant+createdBy
+ * (no solo por id) para limpiar representaciones acumuladas de pruebas anteriores. */
+export async function archiveAllRepresentations(tenantId: string, createdBy: string | null): Promise<void> {
   const db = getRepAdmin()
-  await db.from('representations').update({ status: 'archived' }).eq('id', representationId)
+  let query = db
+    .from('representations')
+    .update({ status: 'archived' })
+    .eq('tenant_id', tenantId)
+    .neq('status', 'archived')
+  if (createdBy) query = query.eq('created_by', createdBy)
+  await query
 }
 
 /** Recalcula el entendimiento desde las filas de conocimiento y lo cachea. */
