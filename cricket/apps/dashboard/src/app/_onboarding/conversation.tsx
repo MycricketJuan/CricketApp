@@ -154,6 +154,54 @@ function isDirectAnswer(phase: OnboardingPhase, text: string): boolean {
   }
 }
 
+function onboardingHelp(phase: OnboardingPhase): string {
+  switch (phase) {
+    case 'name':
+      return 'Tu nombre me permite personalizar tu representación digital. No lo comparto con nadie. ¿Cómo te llamas?'
+    case 'company':
+      return 'El nombre de tu empresa es la base de tu representación digital: será lo primero que vean tus clientes. ¿Cómo se llama?'
+    case 'color':
+      return 'El color define la identidad visual de tu representación. Elige uno de los círculos o escribe un código hex (ej. #2563eb).'
+    case 'sources':
+      return 'Las fuentes me ayudan a entender tu negocio antes de empezar. Puedes compartir URLs de tu sitio web o cualquier documento relevante. También puedes saltar este paso.'
+    default:
+      return '¿En qué puedo ayudarte?'
+  }
+}
+
+function onboardingRetry(phase: OnboardingPhase): string {
+  switch (phase) {
+    case 'name':
+      return 'No alcancé a entender tu nombre. ¿Puedes decírmelo directamente?'
+    case 'company':
+      return 'No alcancé a entender el nombre de la empresa. ¿Puedes decírmelo directamente?'
+    default:
+      return '¿Puedes repetirlo de otra forma?'
+  }
+}
+
+const CORRECTION_NAME_PATTERN = /(?:ll[aá]ma(?:me|r)|dime|soy|me llamo|nombre es|prefiero|mejor(?:\s+(?:que\s+)?me\s+(?:llam[ea]s?|dig[aa]s?))?)\s+(.+)/i
+const CORRECTION_COMPANY_PATTERN = /(?:se llama|nombre es|somos|empresa es|empresa se llama|prefiero|mejor|cambio.*?(?:es|a))\s+(.+)/i
+
+function extractCorrectedValue(phase: OnboardingPhase, text: string): string | null {
+  const t = text.trim()
+  if (phase === 'name') {
+    const m = t.match(CORRECTION_NAME_PATTERN)
+    if (m?.[1]) {
+      const name = extractName(m[1].replace(/[.,!]+$/, '').trim())
+      if (name.length >= 2 && name.length <= 60) return name
+    }
+  }
+  if (phase === 'company') {
+    const m = t.match(CORRECTION_COMPANY_PATTERN)
+    if (m?.[1]) {
+      const company = extractCompanyName(m[1].replace(/[.,!]+$/, '').trim())
+      if (company.length >= 2) return company
+    }
+  }
+  return null
+}
+
 function computePhase(profile: RepProfile | undefined, threadLen: number): OnboardingPhase {
   if (!profile?.user) return 'name'
   if (!profile?.company) return 'company'
@@ -458,27 +506,52 @@ export function Conversation() {
             break
           }
         }
+      } else if (QUESTION_PATTERN.test(trimmed)) {
+        setOnboardingTrail((t) => [...t, { role: 'zerez', content: onboardingHelp(phase) }])
       } else {
-        setBusy(true)
-        setOrb('thinking')
-        try {
-          await fireTurn([trimmed])
-          const res = await fetch('/api/representation')
-          if (res.ok) {
-            const data = (await res.json()) as { state: RepresentationState | null; thread: ChatMessage[] }
-            if (data.state) {
-              setState(data.state)
-              const newPhase = computePhase(data.state.profile, 0)
-              if (newPhase !== 'conversation') setPhase(newPhase)
-            }
+        const extracted = extractCorrectedValue(phase, trimmed)
+        if (extracted) {
+          switch (phase) {
+            case 'name':
+              advancePhase('company', `Mucho gusto, ${extracted}. ¿Cómo se llama tu empresa?`)
+              void saveProfile('user', extracted)
+              break
+            case 'company':
+              advancePhase('logo', `Perfecto, ${extracted}.`)
+              void saveProfile('company', extracted)
+              break
           }
-        } finally {
-          setBusy(false)
-          setOrb('idle')
+        } else {
+          setBusy(true)
+          setOrb('thinking')
+          try {
+            const res = await fetch('/api/representation/onboarding-assist', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ phase, message: trimmed, profile }),
+            })
+            if (res.ok) {
+              const assist = (await res.json()) as { reply: string; field: string | null; value: string | null }
+              setOnboardingTrail((t) => [...t, { role: 'zerez', content: assist.reply }])
+              if (assist.field && assist.value) {
+                void saveProfile(assist.field as 'user' | 'company', assist.value)
+                const updated = { ...profile, [assist.field]: assist.value }
+                const nextPhase = computePhase(updated, 0)
+                if (nextPhase !== phase) setPhase(nextPhase)
+              }
+            } else {
+              setOnboardingTrail((t) => [...t, { role: 'zerez', content: onboardingRetry(phase) }])
+            }
+          } catch {
+            setOnboardingTrail((t) => [...t, { role: 'zerez', content: onboardingRetry(phase) }])
+          } finally {
+            setBusy(false)
+            setOrb('idle')
+          }
         }
       }
     },
-    [phase, saveProfile, advancePhase, fireTurn],
+    [phase, profile, saveProfile, advancePhase],
   )
 
   // ── Onboarding: batch scraping ────────────────────────────────
