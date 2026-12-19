@@ -591,7 +591,8 @@ export function Conversation() {
               }
             }
           } else {
-            // Profile incomplete — resume onboarding from the missing step
+            // Profile incomplete — resume onboarding, discard stale thread from corrupted sessions
+            setThread([])
             const p = profilePhase !== 'conversation' ? profilePhase : computePhase(data.state.profile, 0)
             setPhase(p)
             setShowWelcome(p === 'name')
@@ -794,7 +795,7 @@ export function Conversation() {
             )}
 
             {/* ── Conversation-phase thread ── */}
-            {thread.map((m, i) =>
+            {phase === 'conversation' && thread.map((m: ChatMessage, i: number) =>
               m.role === 'zerez' ? (
                 <p key={i} className="text-message text-ink whitespace-pre-wrap">
                   {m.content}
