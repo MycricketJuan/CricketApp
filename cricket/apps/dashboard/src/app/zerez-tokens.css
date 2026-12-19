@@ -183,9 +183,9 @@
 /* Type styles */
 .zz-type-display { font-family: var(--font-sans); font-size: 56px; line-height: 60px; font-weight: 700; letter-spacing: -0.02em; }
 .zz-type-slogan { font-family: var(--font-sans); font-size: 40px; line-height: 48px; font-weight: 400; letter-spacing: -0.005em; }
-.zz-type-question { font-family: var(--font-sans); font-size: 30px; line-height: 36px; font-weight: 700; letter-spacing: -0.01em; }
-.zz-type-message { font-family: var(--font-sans); font-size: 17px; line-height: 26px; font-weight: 400; }
-.zz-type-body { font-family: var(--font-sans); font-size: 15px; line-height: 22px; font-weight: 400; }
+.zz-type-question { font-family: var(--font-sans); font-size: 20px; line-height: 28px; font-weight: 700; letter-spacing: -0.01em; }
+.zz-type-message { font-family: var(--font-sans); font-size: 15px; line-height: 22px; font-weight: 400; }
+.zz-type-body { font-family: var(--font-sans); font-size: 14px; line-height: 20px; font-weight: 400; }
 .zz-type-title { font-family: var(--font-sans); font-size: 16px; line-height: 22px; font-weight: 600; }
 .zz-type-label { font-family: var(--font-sans); font-size: 11px; line-height: 14px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .zz-type-caption { font-family: var(--font-sans); font-size: 13px; line-height: 18px; font-weight: 400; }
@@ -193,7 +193,7 @@
 @media (max-width: 760px) {
   .zz-type-display { font-size: 40px; line-height: 44px; }
   .zz-type-slogan { font-size: 24px; line-height: 30px; }
-  .zz-type-question { font-size: 24px; line-height: 30px; }
+  .zz-type-question { font-size: 18px; line-height: 24px; }
 }
 
 /* The spark gradient (the R of the logo). Only for the orb, overall progress fills, image placeholders and the @ of "¡Bienvenid@!". */

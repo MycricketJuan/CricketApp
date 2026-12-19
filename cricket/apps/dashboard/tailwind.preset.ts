@@ -46,9 +46,9 @@ const zerezPreset: Partial<Config> = {
       fontSize: {
         display: ['56px', { lineHeight: '60px', fontWeight: '700', letterSpacing: '-0.02em' }],
         slogan: ['40px', { lineHeight: '48px', fontWeight: '400', letterSpacing: '-0.005em' }],
-        question: ['30px', { lineHeight: '36px', fontWeight: '700', letterSpacing: '-0.01em' }],
-        message: ['17px', { lineHeight: '26px', fontWeight: '400' }],
-        body: ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        question: ['20px', { lineHeight: '28px', fontWeight: '700', letterSpacing: '-0.01em' }],
+        message: ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        body: ['14px', { lineHeight: '20px', fontWeight: '400' }],
         title: ['16px', { lineHeight: '22px', fontWeight: '600' }],
         label: ['11px', { lineHeight: '14px', fontWeight: '700', letterSpacing: '0.08em' }],
         caption: ['13px', { lineHeight: '18px', fontWeight: '400' }],

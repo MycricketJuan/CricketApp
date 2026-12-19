@@ -133,6 +133,27 @@ function extractCompanyName(text: string): string {
   return t || text.trim().substring(0, 60)
 }
 
+const QUESTION_PATTERN = /[?¿]/
+const CORRECTION_PATTERN = /\b(corrijo|cambio|no es|en realidad|mejor dicho|perdón|disculpa|perdona|no,|prefiero|mejor)\b/i
+
+function isDirectAnswer(phase: OnboardingPhase, text: string): boolean {
+  const t = text.trim()
+  if (QUESTION_PATTERN.test(t)) return false
+  if (CORRECTION_PATTERN.test(t)) return false
+  switch (phase) {
+    case 'name':
+      return t.length <= 60 && !looksLikeUrl(t)
+    case 'company':
+      return !looksLikeUrl(t)
+    case 'color':
+      return isHexColor(t)
+    case 'sources':
+      return looksLikeUrl(t)
+    default:
+      return false
+  }
+}
+
 function computePhase(profile: RepProfile | undefined, threadLen: number): OnboardingPhase {
   if (!profile?.user) return 'name'
   if (!profile?.company) return 'company'
@@ -165,9 +186,7 @@ export function Conversation() {
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; label?: string } | null>(null)
   const [sourceStatusMap, setSourceStatusMap] = useState<Map<string, SourceStatus>>(new Map())
   const [showWelcome, setShowWelcome] = useState(false)
-  // Tracks whether we've passed through onboarding into conversation (even if profile has all fields,
-  // we might still be in sources phase if the user hasn't sent any messages to Claude yet)
-  // The onboarding chat trail — static messages shown before the real thread
+  const [completedSources, setCompletedSources] = useState<string[]>([])
   const [onboardingTrail, setOnboardingTrail] = useState<ChatMessage[]>([])
 
   const queueRef = useRef<string[]>([])
@@ -403,43 +422,63 @@ export function Conversation() {
   // ── Onboarding submit handler ─────────────────────────────────
 
   const handleOnboardingSubmit = useCallback(
-    (text: string) => {
+    async (text: string) => {
       const trimmed = text.trim()
       if (!trimmed) return
 
       setOnboardingTrail((t) => [...t, { role: 'user', content: trimmed }])
 
-      switch (phase) {
-        case 'name': {
-          const name = extractName(trimmed)
-          advancePhase('company', `Mucho gusto, ${name}. ¿Cómo se llama tu empresa?`)
-          void saveProfile('user', name)
-          break
-        }
-        case 'company': {
-          const company = extractCompanyName(trimmed)
-          advancePhase('logo', `Perfecto, ${company}.`)
-          void saveProfile('company', company)
-          break
-        }
-        case 'color': {
-          let hex = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
-          if (!isHexColor(hex)) hex = '#2563eb'
-          advancePhase('sources', 'Anotado.')
-          void saveProfile('color', hex)
-          break
-        }
-        case 'sources': {
-          if (looksLikeUrl(trimmed)) {
-            const form = new FormData()
-            form.append('url', trimmed)
-            setPendingSources((s) => [...s, { id: nextSourceId(), type: 'url', label: trimmed, data: form }])
+      if (isDirectAnswer(phase, trimmed)) {
+        switch (phase) {
+          case 'name': {
+            const name = extractName(trimmed)
+            advancePhase('company', `Mucho gusto, ${name}. ¿Cómo se llama tu empresa?`)
+            void saveProfile('user', name)
+            break
           }
-          break
+          case 'company': {
+            const company = extractCompanyName(trimmed)
+            advancePhase('logo', `Perfecto, ${company}.`)
+            void saveProfile('company', company)
+            break
+          }
+          case 'color': {
+            let hex = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
+            if (!isHexColor(hex)) hex = '#2563eb'
+            advancePhase('sources', 'Anotado.')
+            void saveProfile('color', hex)
+            break
+          }
+          case 'sources': {
+            if (looksLikeUrl(trimmed)) {
+              const form = new FormData()
+              form.append('url', trimmed)
+              setPendingSources((s: PendingSource[]) => [...s, { id: nextSourceId(), type: 'url', label: trimmed, data: form }])
+            }
+            break
+          }
+        }
+      } else {
+        setBusy(true)
+        setOrb('thinking')
+        try {
+          await fireTurn([trimmed])
+          const res = await fetch('/api/representation')
+          if (res.ok) {
+            const data = (await res.json()) as { state: RepresentationState | null; thread: ChatMessage[] }
+            if (data.state) {
+              setState(data.state)
+              const newPhase = computePhase(data.state.profile, 0)
+              if (newPhase !== 'conversation') setPhase(newPhase)
+            }
+          }
+        } finally {
+          setBusy(false)
+          setOrb('idle')
         }
       }
     },
-    [phase, saveProfile, advancePhase],
+    [phase, saveProfile, advancePhase, fireTurn],
   )
 
   // ── Onboarding: batch scraping ────────────────────────────────
@@ -476,12 +515,18 @@ export function Conversation() {
 
     setBatchProgress(null)
 
+    const successLabels = sources.filter((s) => {
+      const st = sourceStatusMap.get(s.id)
+      return st && st.status === 'done'
+    }).map((s) => s.label)
+
     if (successCount === 0) {
       setOrb('idle')
       setPhase('sources')
       return
     }
 
+    setCompletedSources(successLabels)
     setOrb('thinking')
     setBusy(true)
     try {
@@ -493,7 +538,7 @@ export function Conversation() {
       setPendingSources([])
       setSourceStatusMap(new Map())
     }
-  }, [pendingSources, fireTurn])
+  }, [pendingSources, fireTurn, sourceStatusMap])
 
   const handleSkipSources = useCallback(async () => {
     setOrb('thinking')
@@ -890,6 +935,7 @@ export function Conversation() {
             onboardingPhase={phase}
             pendingSources={pendingSources}
             sourceStatusMap={sourceStatusMap}
+            completedSources={completedSources}
           />
         </aside>
       </div>
@@ -977,6 +1023,7 @@ function ContextPanel({
   onboardingPhase,
   pendingSources,
   sourceStatusMap,
+  completedSources,
 }: {
   profile: RepProfile
   activeModuleTitle?: string
@@ -985,6 +1032,7 @@ function ContextPanel({
   onboardingPhase?: OnboardingPhase
   pendingSources?: PendingSource[]
   sourceStatusMap?: Map<string, SourceStatus>
+  completedSources?: string[]
 }) {
   const showSourcesView = (onboardingPhase === 'sources' || onboardingPhase === 'analyzing') && pendingSources && pendingSources.length > 0
 
@@ -1057,6 +1105,19 @@ function ContextPanel({
             </ul>
           ) : (
             <p className="text-caption text-ink-subtle">Todavía no hay datos de la empresa.</p>
+          )}
+          {completedSources && completedSources.length > 0 && (
+            <div className="mt-3 border-t border-border-soft pt-3">
+              <p className="mb-2 text-label text-ink-subtle">FUENTES COMPARTIDAS</p>
+              <ul className="space-y-1.5">
+                {completedSources.map((label, i) => (
+                  <li key={i} className="flex items-center gap-2 text-caption text-ink-muted">
+                    <span aria-hidden>🔗</span>
+                    <span className="truncate">{label}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </>
       )}
