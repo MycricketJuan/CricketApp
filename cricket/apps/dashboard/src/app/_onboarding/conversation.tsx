@@ -12,6 +12,7 @@ import {
   OnboardingPrompt,
   Orb,
   ScrapingProgress,
+  SourceProgressList,
   SourcesAccumulator,
   StepCard,
   TypingIndicator,
@@ -20,6 +21,7 @@ import {
   type OnboardingPhase,
   type PendingSource,
   type SourcePhase,
+  type SourceStatus,
 } from './ui'
 
 const COLOR_SWATCHES = [
@@ -163,7 +165,8 @@ export function Conversation() {
   // Onboarding state
   const [phase, setPhase] = useState<OnboardingPhase>('welcome')
   const [pendingSources, setPendingSources] = useState<PendingSource[]>([])
-  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null)
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; label?: string } | null>(null)
+  const [sourceStatusMap, setSourceStatusMap] = useState<Map<string, SourceStatus>>(new Map())
   const [showWelcome, setShowWelcome] = useState(false)
   // Tracks whether we've passed through onboarding into conversation (even if profile has all fields,
   // we might still be in sources phase if the user hasn't sent any messages to Claude yet)
@@ -471,20 +474,40 @@ export function Conversation() {
     if (pendingSources.length === 0) return
     const sources = [...pendingSources]
     setPhase('analyzing')
-    setBatchProgress({ current: 0, total: sources.length })
     setOrb('scraping')
 
+    const initialMap = new Map<string, SourceStatus>()
+    for (const s of sources) initialMap.set(s.id, { status: 'pending' })
+    setSourceStatusMap(initialMap)
+    setBatchProgress({ current: 0, total: sources.length })
+
+    let successCount = 0
     for (let i = 0; i < sources.length; i++) {
-      setBatchProgress({ current: i + 1, total: sources.length })
+      const src = sources[i]
+      setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'processing' }))
+      setBatchProgress({ current: i + 1, total: sources.length, label: src.label })
       try {
-        await fetch('/api/representation/source', { method: 'POST', body: sources[i].data })
+        const res = await fetch('/api/representation/source', { method: 'POST', body: src.data })
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ error: 'Error' }))
+          setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'error', error: err.error }))
+          continue
+        }
+        setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'done' }))
+        successCount++
       } catch {
-        // Individual source failure — continue with rest
+        setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'error', error: 'Error de conexión' }))
       }
     }
 
-    // All sources processed — now let Claude summarize and start questions
     setBatchProgress(null)
+
+    if (successCount === 0) {
+      setOrb('idle')
+      setPhase('sources')
+      return
+    }
+
     setOrb('thinking')
     setBusy(true)
     try {
@@ -494,6 +517,7 @@ export function Conversation() {
       setOrb('idle')
       setPhase('conversation')
       setPendingSources([])
+      setSourceStatusMap(new Map())
     }
   }, [pendingSources, fireTurn])
 
@@ -721,7 +745,7 @@ export function Conversation() {
             {/* ── Current onboarding phase prompt ── */}
             {isOnboarding && phase !== 'welcome' && phase !== 'analyzing' && (
               <>
-                {phase !== 'sources' && !onboardingTrail.some((m) => m.role === 'zerez' && m.content === onboardingZerezMessage(phase, profile)) && (
+                {(phase === 'name' || phase === 'company') && onboardingTrail.length === 0 && (
                   <OnboardingPrompt text={onboardingZerezMessage(phase, profile)} />
                 )}
 
@@ -790,7 +814,7 @@ export function Conversation() {
 
             {/* ── Batch progress during analyzing ── */}
             {phase === 'analyzing' && batchProgress && (
-              <BatchProgress current={batchProgress.current} total={batchProgress.total} />
+              <BatchProgress current={batchProgress.current} total={batchProgress.total} currentLabel={batchProgress.label} />
             )}
 
             {/* ── Conversation-phase thread ── */}
@@ -859,7 +883,9 @@ export function Conversation() {
                             ? 'Nombre de tu empresa'
                             : phase === 'color'
                               ? '#hex o elige arriba'
-                              : 'Escribe tu respuesta'
+                              : phase === 'sources'
+                                ? 'Pega una URL o adjunta documentos...'
+                                : 'Escribe tu respuesta'
               }
               aria-label="Mensaje"
               className="min-w-0 flex-1 bg-transparent text-body text-ink outline-none placeholder:text-ink-subtle disabled:cursor-not-allowed"
@@ -884,6 +910,9 @@ export function Conversation() {
             activeModuleTitle={activeModuleTitle}
             activeSubmoduleTitle={activeSubmoduleTitle}
             sourcePhase={sourcePhase}
+            onboardingPhase={phase}
+            pendingSources={pendingSources}
+            sourceStatusMap={sourceStatusMap}
           />
         </aside>
       </div>
@@ -968,12 +997,54 @@ function ContextPanel({
   activeModuleTitle,
   activeSubmoduleTitle,
   sourcePhase,
+  onboardingPhase,
+  pendingSources,
+  sourceStatusMap,
 }: {
   profile: RepProfile
   activeModuleTitle?: string
   activeSubmoduleTitle?: string
   sourcePhase?: SourcePhase
+  onboardingPhase?: OnboardingPhase
+  pendingSources?: PendingSource[]
+  sourceStatusMap?: Map<string, SourceStatus>
 }) {
+  const showSourcesView = (onboardingPhase === 'sources' || onboardingPhase === 'analyzing') && pendingSources && pendingSources.length > 0
+
+  if (showSourcesView) {
+    return (
+      <div className="space-y-4 rounded-lg bg-surface-100 p-5 shadow-card">
+        <p className="text-caption text-ink-subtle">Representación &rsaquo; Fuentes</p>
+
+        {profile.company && (
+          <div className="flex items-center gap-2">
+            <span className="text-sm" aria-hidden>🏢</span>
+            <div>
+              <p className="text-label text-ink-muted">Empresa</p>
+              <p className="text-body text-ink">{profile.company}</p>
+            </div>
+          </div>
+        )}
+
+        {profile.color && (
+          <div className="flex items-center gap-2">
+            <span aria-hidden className="h-4 w-4 rounded-full" style={{ background: profile.color }} />
+            <div>
+              <p className="text-label text-ink-muted">Color principal</p>
+              <p className="text-body text-ink">{profile.color}</p>
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between pt-1">
+          <p className="text-title">Fuentes compartidas ({pendingSources.length})</p>
+        </div>
+
+        <SourceProgressList sources={pendingSources} statusMap={sourceStatusMap ?? new Map()} />
+      </div>
+    )
+  }
+
   const fields: { label: string; value: string }[] = []
   if (profile.user) fields.push({ label: 'Usuario', value: profile.user })
   if (profile.company) fields.push({ label: 'Empresa', value: profile.company })

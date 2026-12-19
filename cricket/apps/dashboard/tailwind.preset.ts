@@ -40,7 +40,7 @@ const zerezPreset: Partial<Config> = {
       maxWidth: { conversation: 'var(--conversation-max)', rail: 'var(--rail-width)', panel: 'var(--panel-width)', page: 'var(--page-max)', dock: 'var(--dock-max)' },
       width: { rail: 'var(--rail-width)', panel: 'var(--panel-width)', 'insight-nav': 'var(--insight-nav-width)', 'insight-panel': 'var(--insight-panel-width)' },
       zIndex: { dock: 'var(--z-dock)', topbar: 'var(--z-topbar)' },
-      transitionDuration: { fast: 'var(--duration-fast)', base: 'var(--duration-base)', progress: 'var(--duration-progress)', enter: 'var(--duration-enter)' },
+      transitionDuration: { fast: 'var(--duration-fast)', base: 'var(--duration-base)', progress: 'var(--duration-progress)', enter: 'var(--duration-enter)', meter: 'var(--duration-meter)' },
       transitionTimingFunction: { rise: 'var(--ease-rise)' },
       screens: { 'zz-mobile': { max: '520px' }, 'zz-compact': { max: '760px' }, 'zz-panel': { max: '1180px' } },
       fontSize: {

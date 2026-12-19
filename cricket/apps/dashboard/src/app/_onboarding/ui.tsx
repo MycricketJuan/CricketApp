@@ -229,6 +229,40 @@ export interface PendingSource {
   data: FormData
 }
 
+export interface SourceStatus {
+  status: 'pending' | 'processing' | 'done' | 'error'
+  error?: string
+}
+
+export type SourceKind = 'website' | 'social' | 'document'
+
+const SOCIAL_HOSTS = ['instagram.com', 'linkedin.com', 'facebook.com', 'twitter.com', 'x.com', 'tiktok.com', 'youtube.com']
+
+export function detectSourceKind(source: PendingSource): SourceKind {
+  if (source.type === 'file') return 'document'
+  try {
+    const host = new URL(source.label).hostname
+    if (SOCIAL_HOSTS.some((s) => host.includes(s))) return 'social'
+  } catch { /* not a valid URL */ }
+  return 'website'
+}
+
+export function sourceKindLabel(kind: SourceKind): string {
+  switch (kind) {
+    case 'social': return 'Red social'
+    case 'document': return 'Documento'
+    default: return 'Sitio web'
+  }
+}
+
+function sourceKindIcon(kind: SourceKind): string {
+  switch (kind) {
+    case 'social': return '@'
+    case 'document': return '📄'
+    default: return '🔗'
+  }
+}
+
 export function OnboardingPrompt({ text }: { text: string }) {
   return <p className="text-message text-ink whitespace-pre-wrap">{text}</p>
 }
@@ -249,32 +283,38 @@ export function SourcesAccumulator({
   onSkip: () => void
 }) {
   return (
-    <section className="space-y-4 py-4">
+    <section className="space-y-5 py-4">
       <UrlAdder onAdd={onAddUrl} />
 
-      <div className="flex items-center gap-3">
-        <FileAdder onAdd={onAddFile} />
-      </div>
-
       {sources.length > 0 && (
-        <ul className="space-y-2">
+        <div className="flex flex-wrap gap-2">
           {sources.map((s) => (
-            <SourceItem key={s.id} source={s} onRemove={() => onRemove(s.id)} />
+            <SourceChip key={s.id} source={s} onRemove={() => onRemove(s.id)} />
           ))}
-        </ul>
+        </div>
       )}
 
-      <div className="flex items-center gap-3 pt-2">
+      <PlatformConnectors />
+
+      <div className="flex flex-wrap items-center gap-3 pt-1">
         <button
           type="button"
           onClick={onAnalyze}
           disabled={sources.length === 0}
           className="rounded-full bg-primary px-6 py-2.5 text-body font-semibold text-on-primary transition-colors duration-fast hover:bg-primary-hover disabled:opacity-40"
         >
-          Comenzar analisis
+          Empezar a analizar
         </button>
-        <GhostButton onClick={onSkip}>Continuar sin fuentes</GhostButton>
+        <FileAdder onAdd={onAddFile} />
       </div>
+
+      <button
+        type="button"
+        onClick={onSkip}
+        className="text-caption text-ink-muted underline underline-offset-2 transition-colors hover:text-ink-subtle"
+      >
+        Continuar sin fuentes
+      </button>
     </section>
   )
 }
@@ -315,7 +355,7 @@ function FileAdder({ onAdd }: { onAdd: (file: File) => void }) {
       <input
         id="source-file-input"
         type="file"
-        accept=".pdf,.docx,.txt"
+        accept=".pdf,.docx,.txt,.pptx,.xlsx"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0]
@@ -323,40 +363,84 @@ function FileAdder({ onAdd }: { onAdd: (file: File) => void }) {
           if (file) onAdd(file)
         }}
       />
-      <GhostButton onClick={() => document.getElementById('source-file-input')?.click()}>
-        Subir documento
-      </GhostButton>
+      <button
+        type="button"
+        onClick={() => document.getElementById('source-file-input')?.click()}
+        className="inline-flex items-center gap-2 rounded-full border border-border-soft bg-surface-100 px-5 py-2.5 text-body font-semibold text-ink transition-colors duration-fast hover:bg-wash"
+      >
+        <span aria-hidden>📎</span>
+        Adjuntar documentos
+      </button>
     </>
   )
 }
 
-function SourceItem({ source, onRemove }: { source: PendingSource; onRemove: () => void }) {
+function SourceChip({ source, onRemove }: { source: PendingSource; onRemove: () => void }) {
+  const kind = detectSourceKind(source)
+  const icon = sourceKindIcon(kind)
   return (
-    <li className="flex items-center gap-3 rounded-lg bg-surface-100 px-4 py-2.5">
-      <span className="text-body" aria-hidden>
-        {source.type === 'url' ? '🌐' : '📄'}
-      </span>
-      <span className="min-w-0 flex-1 truncate text-body text-ink">{source.label}</span>
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-border-soft bg-surface-100 py-1 pl-2.5 pr-1.5 text-sm text-ink">
+      <span className="shrink-0 text-xs" aria-hidden>{icon}</span>
+      <span className="max-w-[200px] truncate">{source.label}</span>
       <button
         type="button"
         onClick={onRemove}
         aria-label={`Quitar ${source.label}`}
-        className="shrink-0 text-body text-ink-muted transition-colors hover:text-ink"
+        className="ml-0.5 grid h-4 w-4 place-items-center rounded-full text-ink-muted transition-colors hover:bg-wash-strong hover:text-ink"
       >
         &times;
       </button>
-    </li>
+    </span>
   )
 }
 
-export function BatchProgress({ current, total }: { current: number; total: number }) {
+const PLATFORMS = [
+  { name: 'Hostinger', icon: '🌐' },
+  { name: 'WordPress', icon: '🔷' },
+  { name: 'WooCommerce', icon: '🛒' },
+  { name: 'Shopify', icon: '🛍️' },
+  { name: 'Google Calendar', icon: '📅' },
+] as const
+
+function PlatformConnectors() {
+  return (
+    <div className="space-y-2">
+      <p className="text-label uppercase text-ink-subtle">Conecta tu sitio, tu tienda o tu agenda</p>
+      <div className="flex flex-wrap gap-2">
+        {PLATFORMS.map((p) => (
+          <span
+            key={p.name}
+            title="Próximamente"
+            className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-full border border-border-soft bg-surface-100 px-3 py-1.5 text-sm text-ink-muted opacity-60"
+          >
+            <span aria-hidden className="text-xs">{p.icon}</span>
+            {p.name}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// ── Batch progress & source progress ring ─────────────────────
+
+export function BatchProgress({
+  current,
+  total,
+  currentLabel,
+}: {
+  current: number
+  total: number
+  currentLabel?: string
+}) {
   const pct = total > 0 ? Math.round((current / total) * 100) : 0
   return (
     <div className="space-y-3 py-4">
       <div className="flex items-center gap-2">
         <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
         <span className="text-body text-ink">
-          Analizando fuente {current} de {total}...
+          Analizando fuente {current} de {total}
+          {currentLabel && <span className="text-ink-muted"> — {currentLabel}</span>}
         </span>
       </div>
       <div className="h-2 overflow-hidden rounded-full bg-wash">
@@ -366,5 +450,108 @@ export function BatchProgress({ current, total }: { current: number; total: numb
         />
       </div>
     </div>
+  )
+}
+
+export function SourceProgressRing({
+  status,
+  size = 40,
+}: {
+  status: SourceStatus
+  size?: number
+}) {
+  const strokeWidth = 3
+  const radius = (size - strokeWidth) / 2
+  const circumference = 2 * Math.PI * radius
+
+  let pct = 0
+  let strokeClass = 'stroke-wash-strong'
+  let animate = false
+
+  switch (status.status) {
+    case 'pending':
+      pct = 0
+      strokeClass = 'stroke-wash-strong'
+      break
+    case 'processing':
+      pct = 50
+      strokeClass = 'stroke-primary'
+      animate = true
+      break
+    case 'done':
+      pct = 100
+      strokeClass = 'stroke-success'
+      break
+    case 'error':
+      pct = 100
+      strokeClass = 'stroke-danger'
+      break
+  }
+
+  const offset = circumference * (1 - pct / 100)
+  const displayPct = status.status === 'done' ? 100 : status.status === 'processing' ? '' : status.status === 'error' ? '!' : 0
+
+  return (
+    <div className="relative shrink-0" style={{ width: size, height: size }}>
+      <svg width={size} height={size} className="-rotate-90">
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          className="stroke-wash"
+          strokeWidth={strokeWidth}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          className={`${strokeClass} transition-[stroke-dashoffset] duration-meter ease-rise ${animate ? 'animate-pulse' : ''}`}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+        />
+      </svg>
+      <span className="absolute inset-0 flex items-center justify-center text-xs font-semibold tabular-nums text-ink-muted">
+        {displayPct === '' ? (
+          <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
+        ) : typeof displayPct === 'number' ? (
+          `${displayPct}%`
+        ) : (
+          displayPct
+        )}
+      </span>
+    </div>
+  )
+}
+
+export function SourceProgressList({
+  sources,
+  statusMap,
+}: {
+  sources: PendingSource[]
+  statusMap: Map<string, SourceStatus>
+}) {
+  return (
+    <ul className="space-y-3">
+      {sources.map((s) => {
+        const status = statusMap.get(s.id) ?? { status: 'pending' as const }
+        const kind = detectSourceKind(s)
+        const icon = sourceKindIcon(kind)
+        const kindLabel = sourceKindLabel(kind)
+        return (
+          <li key={s.id} className="flex items-center gap-3">
+            <span className="shrink-0 text-sm" aria-hidden>{icon}</span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-body text-ink">{s.label}</p>
+              <p className="text-caption text-ink-muted">{kindLabel}</p>
+            </div>
+            <SourceProgressRing status={status} />
+          </li>
+        )
+      })}
+    </ul>
   )
 }
