@@ -180,25 +180,27 @@ function onboardingRetry(phase: OnboardingPhase): string {
   }
 }
 
-const CORRECTION_NAME_PATTERN = /(?:ll[aá]ma(?:me|r)|dime|soy|me llamo|nombre es|prefiero|mejor(?:\s+(?:que\s+)?me\s+(?:llam[ea]s?|dig[aa]s?))?)\s+(.+)/i
-const CORRECTION_COMPANY_PATTERN = /(?:se llama|nombre es|somos|empresa es|empresa se llama|prefiero|mejor|cambio.*?(?:es|a))\s+(.+)/i
-
-function extractCorrectedValue(phase: OnboardingPhase, text: string): string | null {
+function extractCorrectedValue(_phase: OnboardingPhase, text: string): { field: 'user' | 'company'; value: string } | null {
   const t = text.trim()
-  if (phase === 'name') {
-    const m = t.match(CORRECTION_NAME_PATTERN)
-    if (m?.[1]) {
-      const name = extractName(m[1].replace(/[.,!]+$/, '').trim())
-      if (name.length >= 2 && name.length <= 60) return name
-    }
+
+  const nameVerb = t.match(/(?:ll[aá]ma(?:me|r)|dime|soy|me llamo|mi nombre es)\s+(.+)/i)
+  if (nameVerb?.[1]) {
+    const name = extractName(nameVerb[1].replace(/[.,!]+$/, '').trim())
+    if (name.length >= 2 && name.length <= 60) return { field: 'user', value: name }
   }
-  if (phase === 'company') {
-    const m = t.match(CORRECTION_COMPANY_PATTERN)
-    if (m?.[1]) {
-      const company = extractCompanyName(m[1].replace(/[.,!]+$/, '').trim())
-      if (company.length >= 2) return company
-    }
+
+  const betterName = t.match(/(?:prefiero|mejor)\s+(?:que\s+)?(?:me\s+)?(?:ll[aá]m[ea](?:s|n|me|r)?|dig[aa](?:s|n)?)\s+(.+)/i)
+  if (betterName?.[1]) {
+    const name = extractName(betterName[1].replace(/[.,!]+$/, '').trim())
+    if (name.length >= 2 && name.length <= 60) return { field: 'user', value: name }
   }
+
+  const companyVerb = t.match(/(?:(?:la\s+)?empresa\s+(?:es|se llama)|se llama|somos|trabajamos?\s+en)\s+(.+)/i)
+  if (companyVerb?.[1]) {
+    const company = extractCompanyName(companyVerb[1].replace(/[.,!]+$/, '').trim())
+    if (company.length >= 2) return { field: 'company', value: company }
+  }
+
   return null
 }
 
@@ -511,15 +513,16 @@ export function Conversation() {
       } else {
         const extracted = extractCorrectedValue(phase, trimmed)
         if (extracted) {
-          switch (phase) {
-            case 'name':
-              advancePhase('company', `Mucho gusto, ${extracted}. ¿Cómo se llama tu empresa?`)
-              void saveProfile('user', extracted)
-              break
-            case 'company':
-              advancePhase('logo', `Perfecto, ${extracted}.`)
-              void saveProfile('company', extracted)
-              break
+          const { field, value } = extracted
+          void saveProfile(field, value)
+          if (field === 'user' && phase === 'name') {
+            advancePhase('company', `Mucho gusto, ${value}. ¿Cómo se llama tu empresa?`)
+          } else if (field === 'company' && phase === 'company') {
+            advancePhase('logo', `Perfecto, ${value}.`)
+          } else {
+            const confirmMsg = field === 'user' ? `Listo, te llamo ${value}.` : `Anotado, ahora es ${value}.`
+            const reask = onboardingZerezMessage(phase, { ...profile, [field]: value } as RepProfile)
+            setOnboardingTrail((t) => [...t, { role: 'zerez', content: `${confirmMsg} ${reask}` }])
           }
         } else {
           setBusy(true)
