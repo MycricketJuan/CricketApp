@@ -273,7 +273,7 @@ export function Conversation() {
   )
 
   const pollForResponse = useCallback(async (): Promise<boolean> => {
-    const maxAttempts = 36
+    const maxAttempts = 48
     for (let i = 0; i < maxAttempts; i++) {
       await new Promise((r) => setTimeout(r, 2500))
       try {
@@ -571,6 +571,7 @@ export function Conversation() {
     setBatchProgress({ current: 0, total: sources.length })
 
     let successCount = 0
+    const successIds = new Set<string>()
     for (let i = 0; i < sources.length; i++) {
       const src = sources[i]
       setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'processing' }))
@@ -583,6 +584,7 @@ export function Conversation() {
           continue
         }
         setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'done' }))
+        successIds.add(src.id)
         successCount++
       } catch {
         setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'error', error: 'Error de conexión' }))
@@ -591,30 +593,28 @@ export function Conversation() {
 
     setBatchProgress(null)
 
-    const successLabels = sources.filter((s) => {
-      const st = sourceStatusMap.get(s.id)
-      return st && st.status === 'done'
-    }).map((s) => s.label)
-
     if (successCount === 0) {
       setOrb('idle')
       setPhase('sources')
       return
     }
 
+    const successLabels = sources
+      .filter((s) => successIds.has(s.id))
+      .map((s) => s.label)
+
     setCompletedSources(successLabels)
+    setPhase('conversation')
+    setPendingSources([])
+    setSourceStatusMap(new Map())
+
     setOrb('thinking')
     setBusy(true)
-    try {
-      await fireTurn([])
-    } finally {
+    fireTurn([]).finally(() => {
       setBusy(false)
       setOrb('idle')
-      setPhase('conversation')
-      setPendingSources([])
-      setSourceStatusMap(new Map())
-    }
-  }, [pendingSources, fireTurn, sourceStatusMap])
+    })
+  }, [pendingSources, fireTurn])
 
   const handleSkipSources = useCallback(async () => {
     setOrb('thinking')
