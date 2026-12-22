@@ -565,56 +565,77 @@ export function Conversation() {
     setPhase('analyzing')
     setOrb('scraping')
 
-    const initialMap = new Map<string, SourceStatus>()
-    for (const s of sources) initialMap.set(s.id, { status: 'pending' })
-    setSourceStatusMap(initialMap)
+    const statusMap = new Map<string, SourceStatus>()
+    for (const s of sources) statusMap.set(s.id, { status: 'processing' })
+    setSourceStatusMap(statusMap)
     setBatchProgress({ current: 0, total: sources.length })
 
-    let successCount = 0
-    const successIds = new Set<string>()
-    for (let i = 0; i < sources.length; i++) {
-      const src = sources[i]
-      setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'processing' }))
-      setBatchProgress({ current: i + 1, total: sources.length, label: src.label })
-      try {
-        const res = await fetch('/api/representation/source', { method: 'POST', body: src.data })
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({ error: 'Error' }))
-          setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'error', error: err.error }))
-          continue
-        }
-        setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'done' }))
-        successIds.add(src.id)
-        successCount++
-      } catch {
-        setSourceStatusMap((prev) => new Map(prev).set(src.id, { status: 'error', error: 'Error de conexión' }))
+    const batchForm = new FormData()
+    const urls: string[] = []
+    let fileIdx = 0
+    for (const src of sources) {
+      if (src.type === 'url') {
+        urls.push(src.label)
+      } else {
+        const file = src.data.get('file') as File | null
+        if (file) batchForm.append(`file_${fileIdx++}`, file)
       }
     }
+    if (urls.length > 0) batchForm.append('urls', JSON.stringify(urls))
 
-    setBatchProgress(null)
+    try {
+      const res = await fetch('/api/representation/sources', { method: 'POST', body: batchForm })
+      const data = await res.json() as { ok?: boolean; results?: { label: string; status: string; error?: string }[] }
 
-    if (successCount === 0) {
+      setBatchProgress(null)
+
+      if (!res.ok || !data.results) {
+        setOrb('idle')
+        setPhase('sources')
+        return
+      }
+
+      const successLabels: string[] = []
+      const finalMap = new Map<string, SourceStatus>()
+      const resultByLabel = new Map<string, { status: string; error?: string }>()
+      for (const r of data.results) {
+        resultByLabel.set(r.label, r)
+      }
+      for (const src of sources) {
+        const matchLabel = src.type === 'url' ? `sitio web: ${src.label}` : `documento: ${src.label}`
+        const r = resultByLabel.get(matchLabel)
+        if (r?.status === 'ok') {
+          finalMap.set(src.id, { status: 'done' })
+          successLabels.push(src.label)
+        } else {
+          finalMap.set(src.id, { status: 'error', error: r?.error ?? 'Error' })
+        }
+      }
+      setSourceStatusMap(finalMap)
+
+      if (successLabels.length === 0) {
+        setOrb('idle')
+        setPhase('sources')
+        return
+      }
+
+      setCompletedSources(successLabels)
+      setPhase('conversation')
+      setPendingSources([])
+      setSourceStatusMap(new Map())
+
+      setOrb('thinking')
+      setBusy(true)
+      pollForResponse().finally(() => {
+        setBusy(false)
+        setOrb('idle')
+      })
+    } catch {
+      setBatchProgress(null)
       setOrb('idle')
       setPhase('sources')
-      return
     }
-
-    const successLabels = sources
-      .filter((s) => successIds.has(s.id))
-      .map((s) => s.label)
-
-    setCompletedSources(successLabels)
-    setPhase('conversation')
-    setPendingSources([])
-    setSourceStatusMap(new Map())
-
-    setOrb('thinking')
-    setBusy(true)
-    fireTurn([]).finally(() => {
-      setBusy(false)
-      setOrb('idle')
-    })
-  }, [pendingSources, fireTurn])
+  }, [pendingSources, pollForResponse])
 
   const handleSkipSources = useCallback(async () => {
     setOrb('thinking')

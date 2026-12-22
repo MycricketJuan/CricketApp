@@ -11,11 +11,8 @@ import { computeFromKnowledge } from './understanding'
 import { emptyEffects, executeTool, TOOLS, type TurnEffects } from './tools'
 
 const MAX_TOKENS = 2500
-// Normalmente 2 rondas alcanzan: una donde el modelo llama herramientas (con o
-// sin acuse breve) y otra donde ya ve el tool_result y cierra la idea. Un
-// turno pesado (p.ej. registrar muchos ítems deducidos de una fuente grande)
-// puede necesitar una ronda extra de tool_use antes de poder cerrar.
 const MAX_ROUNDS = 4
+const MAX_ROUNDS_SOURCES = 2
 const HISTORY_LIMIT = 24
 
 export interface TurnResult {
@@ -57,6 +54,11 @@ export async function runTurn(args: {
     messages.push({ role: 'user', content: KICKOFF })
   }
 
+  const lastZerezIdx = thread.findLastIndex((m) => m.role === 'zerez')
+  const newUserMessages = thread.slice(lastZerezIdx + 1).filter((m) => m.role === 'user')
+  const isSourceTurn = newUserMessages.some((m) => m.content.startsWith('[Fuente añadida'))
+  const rounds = isSourceTurn ? MAX_ROUNDS_SOURCES : MAX_ROUNDS
+
   const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! })
   const effects = emptyEffects()
   const toolsUsed: string[] = []
@@ -67,7 +69,7 @@ export async function runTurn(args: {
   let inputTokens = 0
   let outputTokens = 0
 
-  for (let round = 0; round < MAX_ROUNDS; round++) {
+  for (let round = 0; round < rounds; round++) {
     const response = await anthropic.messages.create({
       model,
       max_tokens: MAX_TOKENS,

@@ -1,60 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { load } from 'cheerio'
 import { appendMessage, getOrCreateRepresentation, logEvent } from '@/lib/representation/db'
 import { resolveTenantContext } from '@/lib/representation/tenant'
+import {
+  ALLOWED_FILE_TYPES,
+  MAX_FILE_BYTES,
+  extractFromFile,
+  extractFromUrl,
+  truncate,
+} from '@/lib/representation/extract'
 
 export const dynamic = 'force-dynamic'
-// Fetch de la URL + turno con el modelo, en el mismo request (a diferencia de
-// /api/knowledge/url, que procesa en background con `after()`): aquí el texto
-// se necesita de inmediato para que el modelo lo use en este turno. Se pide
-// más tiempo de función para no toparse con el timeout por defecto.
 export const maxDuration = 60
 
-const MAX_CHARS = 10_000
-const MAX_FILE_BYTES = 10 * 1024 * 1024
-const ALLOWED_FILE_TYPES = [
-  'application/pdf',
-  'text/plain',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-]
-
-function truncate(text: string): string {
-  const clean = text.trim()
-  if (clean.length <= MAX_CHARS) return clean
-  return `${clean.slice(0, MAX_CHARS)}\n[…contenido truncado]`
-}
-
-async function extractFromUrl(url: string): Promise<string> {
-  const response = await fetch(url, {
-    headers: { 'User-Agent': 'Cricket-Bot/1.0' },
-    signal: AbortSignal.timeout(8_000),
-  })
-  if (!response.ok) throw new Error(`HTTP ${response.status}`)
-
-  const html = await response.text()
-  const $ = load(html)
-  $('script, style, nav, footer, header, aside, [role="navigation"]').remove()
-  return $('body').text().replace(/\s+/g, ' ').trim()
-}
-
-async function extractFromFile(file: File): Promise<string> {
-  const buffer = Buffer.from(await file.arrayBuffer())
-  if (file.type === 'text/plain') return buffer.toString('utf-8')
-  if (file.type === 'application/pdf') {
-    const pdfParse = (await import('pdf-parse')).default
-    const parsed = await pdfParse(buffer)
-    return parsed.text
-  }
-  const mammoth = await import('mammoth')
-  const result = await mammoth.extractRawText({ buffer })
-  return result.value
-}
-
-// POST /api/representation/source
-// FormData: { url?: string } | { file: File }
-// Extrae texto de una URL o un documento (PDF/DOCX/TXT), lo persiste como un
-// mensaje de usuario enmarcado, y corre el turno igual que /turn — así ZEREZ
-// puede deducir ítems del catálogo a partir de la fuente en el mismo turno.
 export async function POST(req: NextRequest) {
   try {
     const ctx = await resolveTenantContext(req)
