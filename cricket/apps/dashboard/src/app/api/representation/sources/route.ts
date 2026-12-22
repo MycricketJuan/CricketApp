@@ -1,7 +1,6 @@
-import { NextRequest, NextResponse, after } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { appendMessage, getOrCreateRepresentation, logEvent } from '@/lib/representation/db'
 import { resolveTenantContext } from '@/lib/representation/tenant'
-import { runAndRespond } from '@/lib/representation/turn-runner'
 import {
   ALLOWED_FILE_TYPES,
   MAX_FILE_BYTES,
@@ -89,22 +88,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (successCount > 0) {
-      const model = ctx.claudeModel ?? 'claude-sonnet-5-5'
-      after(async () => {
-        try {
-          await runAndRespond(repId, ctx.tenantId, model)
-        } catch (err) {
-          console.error('[representation/sources] after()', err)
-          await appendMessage(repId, ctx.tenantId, {
-            role: 'zerez',
-            content: 'Tuve un problema procesando las fuentes. ¿Lo intentamos de nuevo?',
-          })
-        }
-      })
-    }
-
-    return NextResponse.json({ ok: true, results })
+    return NextResponse.json({ ok: true, results, successCount })
   } catch (err) {
     console.error('[representation/sources] POST', err)
     return NextResponse.json({ error: 'Error interno' }, { status: 500 })

@@ -33,9 +33,10 @@ export async function POST(req: NextRequest) {
         await runAndRespond(repId, ctx.tenantId, model)
       } catch (err) {
         console.error('[representation/turn] after()', err)
+        const detail = err instanceof Error ? err.message : String(err)
         await appendMessage(repId, ctx.tenantId, {
           role: 'zerez',
-          content: 'Tuve un problema procesando eso. ¿Lo intentamos de nuevo?',
+          content: `Tuve un problema procesando eso (${detail}). ¿Lo intentamos de nuevo?`,
         })
       }
     })

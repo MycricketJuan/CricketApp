@@ -626,7 +626,7 @@ export function Conversation() {
 
       setOrb('thinking')
       setBusy(true)
-      pollForResponse().finally(() => {
+      fireTurn([]).finally(() => {
         setBusy(false)
         setOrb('idle')
       })
@@ -635,7 +635,7 @@ export function Conversation() {
       setOrb('idle')
       setPhase('sources')
     }
-  }, [pendingSources, pollForResponse])
+  }, [pendingSources, fireTurn])
 
   const handleSkipSources = useCallback(async () => {
     setOrb('thinking')
